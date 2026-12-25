@@ -1,339 +1,372 @@
 'use strict';
-const $=sel=>document.querySelector(sel);
-const escapeText=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const icon=k=>'<svg aria-hidden="true"><use href="#'+k+'"/></svg>';
-const btn=(act,caption,cls='pill',value='')=>'<button type="button" class="'+cls+'" data-act="'+act+'" data-value="'+escapeText(value)+'">'+caption+'</button>';
-let state=fresh();
-let view='customer';
-let example={...defaults.ring};
-let sample=sampleLead();
-let usingSample=false;
-let toastTimer;
-let editingExample=false;
-const thread=$('#thread');
-const input=$('#message');
-const dialog=$('#dialog');
-const swatch=v=>'<i class="swatch '+v+'" aria-hidden="true"></i>';
-const imageTag=(path,alt='')=>'<img src="'+path+'" alt="'+escapeText(alt)+'" draggable="false">';
-const bubble=(text,role='')=>'<p class="bubble '+role+'">'+escapeText(text)+'</p>';
-const starters=[
-  ['ring','Planning a proposal','I’d love an oval engagement ring in yellow gold with a low profile, under $2,500.'],
-  ['pendant','A birthday gift','I’m looking for an emerald-cut pendant in rose gold for a birthday in 6 weeks.'],
-  ['studs','An everyday pair','I want round white gold studs for everyday wear. My budget is $1,500.']
-];
-
-function progress() {
-  const k=stage(state);
-  const step=fields.indexOf(k);
-  const title=state.handed?'Handed off':k==='review'?'Review':label(k);
-  $('#stage').innerHTML='<div class="stage-label"><strong>'+title+'</strong>'+(step<0?'':(step+1)+' of '+fields.length)+'</div><div class="steps" aria-hidden="true">'+
-    fields.map(f=>'<i class="'+(f===k?'current':state.data[f]?'done':'')+'"></i>').join('')+'</div>';
-  $('#mobile-preview').innerHTML=(customPiece(state.data)?icon('list'):imageTag(fileFor(state.data.piece?state.data:example)))+icon('expand');
+// This client holds an invitation and the active thread only in memory.
+// It knows no OpenAI credentials. It never accepts arbitrary endpoints, uploads or tools.
+const api='https://diamond-design-demo.menagedsamuel.workers.dev/v1/';
+const $=s=>document.querySelector(s);
+const el=id=>document.getElementById(id);
+const html=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const icon=name=>'<svg aria-hidden="true"><use href="#'+name+'"/></svg>';
+const action=(key,label,css='',value='')=>'<button type="button" data-action="'+key+'" class="'+css+'" data-value="'+html(value)+'">'+label+'</button>';
+const original='./assets/manta.jpg',plum='./assets/plum.jpg';
+const prompt='An Art Nouveau manta ray brooch in rose gold with translucent teal wings, three lab diamonds and a spiral tail.';
+const revision='Keep the shape and stones. Change just the enamel to deep plum.';
+let pass='',session,turns=[],images=[],spec=null,briefOpen=false,reviewed=false,pending='',stale=false,alertText='',allowed=7,remainingImages=4,working=false;
+let checks=new Set(),lastFocus,toastClock,progressTimer;
+const current=()=>images.at(-1);
+const imageSrc=pic=>pic?'data:image/jpeg;base64,'+pic.data:'';
+const latestName=()=>spec?.name||spec?.piece||'Your piece';
+const notify=s=>{el('live').textContent=s};
+const toast=s=>{
+  el('toast').textContent=s;el('toast').hidden=false;clearTimeout(toastClock);
+  toastClock=setTimeout(()=>el('toast').hidden=true,3000);
+};
+const notices={
+ invite:'That invitation didn’t match. Check the code your host shared.',
+ rate:'Please wait a moment before trying again.',
+ busy:'This invitation is already working on a request. Give it a moment.',
+ expired:'This consultation has expired. Save the draft and start a new chat.',
+ state:'The design history couldn’t be verified. Save your draft and start over.',
+ ended:'This private demo has ended. Ask your host for a new invitation.',
+ setup:'The private studio is currently offline. Please check with your host.',
+ private:'Please remove contact details, payment information, private keys and links.',
+ scope:'This studio accepts original jewelry design ideas only.',
+ invalid:'I couldn’t read the request. Try a shorter jewelry description.',
+ size:'Please shorten your description to 800 characters or fewer.',
+ unavailable:'The studio is temporarily unavailable. Your earlier work is still here.',
+ model_access:'The model is unavailable to this project. Your host can check API access.',
+ provider_limit:'The model reached a usage limit. Please ask your host to check the project.',
+ provider_declined:'The model couldn’t accept that request. Try describing just the piece.',
+ answer:'The designer’s response couldn’t be verified. Please try a shorter description.',
+ upstream:'The model didn’t finish. Your existing draft is still here.',
+ thread_limit:'You’ve reached this conversation’s allowance. You can still save the brief.',
+ demo_limit:'The private demo allowance has been used. You can still save the brief.',
+ duplicate:'That request was already processed. No duplicate was submitted.',
+ image:'The generated image didn’t come through. Your design details are still here.',
+ network:'Couldn’t reach the studio. Check your connection and try again.'
+};
+async function request(kind,data,access=pass){
+  const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),kind==='render'?115000:70000);
+  try{
+    const res=await fetch(api+kind,{method:'POST',cache:'no-store',credentials:'omit',redirect:'error',
+      headers:{'Content-Type':'application/json','Authorization':'Bearer '+access},
+      body:JSON.stringify(data),signal:abort.signal});
+    if(!res.headers.get('Content-Type')?.includes('application/json'))throw Error('network');
+    const body=await res.json();
+    if(!res.ok)throw Error(Object.hasOwn(notices,body.error)?body.error:'unavailable');
+    if(!body?.state?.payload||!body.state.proof)throw Error('answer');
+    return body;
+  }catch(e){
+    throw Error(Object.hasOwn(notices,e.message)?e.message:'network');
+  }finally{clearTimeout(timer)}
 }
-function choices(k,d) {
-  const values=options(k,d);
-  const tiles=['piece','shape','setting'].includes(k);
-  const items=values.map(value=>{
-    let display=escapeText(label(value));
-    if (tiles) {
-      const picture=k==='shape' ? './assets/cut-'+value+'-solitaire-yellow.webp' : fileFor(k==='piece'?defaults[value]:{...d,setting:value});
-      display=imageTag(picture)+'<span>'+display+'</span>';
-    }
-    if (k==='metal') display=swatch(value)+display;
-    return btn('pick',display,tiles?'tile':'pill',value);
-  }).join('');
-  return '<div class="choices '+(tiles?'tiles':'')+(tiles&&values.length===4?' four':'')+'">'+items+'</div>'+
-    '<div class="subrow">'+btn('help',icon('star')+'Help me choose','guide-link')+
-    (k==='piece' ? btn('starters',icon('speak')+'Try a sample message','guide-link') : btn('pick','Leave open','guide-link','open'))+
-    (state.turns.at(-1)?.offerHuman?btn('human','Ask a jeweler','guide-link'):'')+
-    (state.edit?btn('cancelEdit','Cancel edit','guide-link'):'')+'</div>';
+function announceError(s){
+  alertText=s;el('alert').textContent=s;el('alert').hidden=!s;
 }
-function board(d,large=false) {
-  const c=concept(d.piece?d:example);
-  const partial=Object.keys(c).some(k=>d[k]!==c[k]);
-  const starter=!d.piece;
-  if (customPiece(d)) return '<div class="blank-art">'+icon('gem')+'</div><div class="board-copy"><div class="kicker">Custom concept</div><h2 class="display" id="'+(large?'modal-title':'custom-heading')+'">A jeweler’s sketch</h2><p class="body-copy">This piece is outside the render collection. Your notes will guide the jeweler’s first sketch.</p>'+btn('review',icon('list')+'Review design brief','primary')+'</div>';
-  const visual='<div class="visual">'+imageTag(fileFor(c),conceptName(c)+' in '+label(c.metal)+' · concept render')+
-    (!large ? '<button type="button" class="photo" aria-label="Enlarge design concept" data-act="preview"></button>':'')+
-    '<div class="visual-bar"><span class="badge">'+icon('gem')+(starter?'Example design':'Concept preview')+'</span>'+
-    (!large ? btn('preview',icon('expand')+'<span class="sr">View larger</span>','expand'):'')+'</div></div>';
-  const descriptor=starter?'Start here or build your own in the chat.':hasCustomVisual(d)?'Closest example only. Custom details need a jeweler’s sketch.':partial?'Open details use example choices in this preview.':'A concept only. Size and fit need a jeweler’s review.';
-  const handoff=stage(state)==='review'&&!state.handed&&(state.data.piece||state.requestedHuman);
-  const footer=handoff?btn('handoff',icon('shop')+'Simulate jeweler handoff','primary'):starter?btn('useDesign','Start with this design','primary'):(state.handed?btn('seller',icon('shop')+'View jeweler brief','primary'):btn('review',icon('list')+'Review design brief','secondary'));
-  return visual+'<div class="board-copy"><div class="kicker">Lab-grown diamond'+(c.piece==='studs'?'s':'')+'</div>'+
-    '<h2 class="display" '+(large?'id="modal-title"':'')+'>'+escapeText(conceptName(c))+'</h2><p class="body-copy">'+descriptor+'</p>'+
-    '<div class="spec-grid">'+['shape','setting','metal'].map(k=>btn('edit','<span class="label">'+label(k)+'</span><strong>'+(k==='metal'?swatch(c[k]):'')+escapeText(label(c[k]))+' '+icon('drop')+'</strong>','spec',k)).join('')+'</div>'+footer+
-    (large&&state.previous&&!customPiece(state.previous)?btn('compare','Compare with previous','text-button'):'')+'</div>';
-}
-function draw() {
-  progress();
-  $('#concept').innerHTML=board(state.data);
-  const k=stage(state);
-  let html='<div class="turn">'+bubble('Hi, I’m Lia. I’ll help you design a piece with lab-grown diamonds and put together a brief for a jeweler.')+bubble(question('piece',{}))+'</div>';
-  for (const turn of state.turns) {
-    const latest=turn===state.turns.at(-1);
-    html+='<div class="turn">'+(turn.text?bubble(turn.text,'mine'):'')+(turn.reply?bubble(turn.reply):'')+
-      (latest&&turn.preview&&k!=='review'?previewStrip(state.data):'')+
-      (turn.ask&&(!latest||k!=='review')?bubble(turn.ask):'')+'</div>';
-  }
-  html+=k==='review'?reviewCard():choices(k,state.data);
-  thread.innerHTML=html;
-  $('#send-brief').hidden=!(k==='review'&&!state.handed&&(state.data.piece||state.requestedHuman));
-  scrollToReply();
-  $('#live').textContent=(state.turns.at(-1)?.reply||'')+' '+(state.handed?'':question(k,state.data));
-  input.placeholder=state.handed?'Refine your design…':k==='review'?'Add a detail or ask for a change…':'Message Lia…';
-}
-
-function scrollToReply() {
-  if (!state.turns.length) {
-    thread.scrollTop=0;
-    return;
-  }
-  const anchor=thread.querySelector('.review-card');
-  const last=[...thread.querySelectorAll('.turn')].at(-1);
-  const final=state.handed?anchor:(anchor||last);
-  const top=final?.getBoundingClientRect().top-thread.getBoundingClientRect().top+thread.scrollTop;
-  if (!final) {thread.scrollTop=thread.scrollHeight;return;}
-  const preferred=Math.min(Math.max(0,top-12),thread.scrollHeight-thread.clientHeight);
-  thread.scrollTop=(stage(state)==='review'||thread.scrollHeight-top>thread.clientHeight+55)?preferred:thread.scrollHeight;
-}
-function previewStrip(d) {
-  return '<div class="preview-strip">'+btn('preview',imageTag(fileFor(d))+'<span><strong>'+escapeText(conceptName(d))+'</strong><small>'+escapeText(label(concept(d).metal))+' · View concept</small></span>'+icon('expand'),'strip-button')+
-    (state.previous&&!customPiece(state.previous)?btn('compare','Compare','text-button'):'')+'</div>';
-}
-function fieldGrid(s,editable=false) {
-  const d=s.data;
-  return '<div class="field-grid">'+fields.map(k=>{
-    const value=described(d[k])?label(d[k]):(d[k]?'Ask jeweler':'Open');
-    const content='<span>'+escapeText(fieldLabel(k,d))+'</span><strong class="'+(described(d[k])?'':'undecided')+'">'+escapeText(value)+'</strong>';
-    return editable?btn('edit',content+icon('edit'),'fact',k):'<div class="fact">'+content+'</div>';
-  }).join('')+'</div>';
-}
-function customerNotes(s,editable=false) {
-  return [['notes','Design notes'],['questions','Buyer questions']].map(([key,title])=>{
-    if(!s[key].length)return '';
-    return '<div class="notes"><h3>'+title+'</h3>'+s[key].map((note,i)=>'<div class="note"><p>'+escapeText(note)+'</p>'+
-      (editable?btn('remove',icon('close')+'<span class="sr">Remove '+title.toLowerCase()+' item '+(i+1)+'</span>','remove',key+'-'+i):'')+'</div>').join('')+'</div>';
-  }).join('');
-}
-function reviewCard() {
-  const s=state,d=s.data;
-  if (s.handed) return '<section class="review-card success"><div class="kicker">'+icon('check')+' Demo handoff</div><h3 class="display">Ready for review</h3>'+
-    (!customPiece(d)?previewStrip(d):'')+btn('seller',icon('shop')+'View jeweler brief','primary')+btn('reopen','Edit the design','text-button')+'</section>';
-  const missing=fields.filter(k=>!d[k]);
-  const open=fields.filter(k=>!described(d[k]));
-  const intro=s.requestedHuman?'You asked for a person. The jeweler can help with open details.':open.length?(open.length===1?'1 detail is':open.length+' details are')+' open for the jeweler.':'Tap a detail to refine it or add a note below.';
-  return '<section class="review-card"><div class="kicker">Quote request · Demo</div><h3 class="display">Your design brief</h3>'+
-    (d.piece&&!customPiece(d)?previewStrip(d):'')+
-    (hasCustomVisual(d)?'<p class="body-copy">Custom details need a jeweler’s sketch. The image is a reference only.</p>':'')+
-    '<p class="body-copy">'+intro+'</p>'+fieldGrid(s,true)+customerNotes(s,true)+
-    '<div class="review-actions">'+(missing.length?btn('continue','Continue designing',d.piece?'secondary':'primary'):'')+
-    (d.piece||s.requestedHuman?btn('handoff',icon('shop')+'Simulate jeweler handoff','primary inline-handoff'):'')+'</div>'+
-    '<p class="notice">No order or message is sent. A jeweler must confirm the design, quote and timing.</p></section>';
-}
-function modal(html,cls='') {
-  dialog.className=cls;
-  dialog.innerHTML=btn('close',icon('close')+'<span class="sr">Close</span>','close')+html;
-  if (!dialog.open)dialog.showModal();
+function showDialog(markup,css=''){
+  const dialog=el('modal');
+  if(!dialog.open)lastFocus=document.activeElement;
+  dialog.className=css;
+  dialog.innerHTML='<button type="button" data-action="close" class="close" aria-label="Close">'+icon('close')+'</button>'+markup;
+  if(!dialog.open)dialog.showModal();
   dialog.scrollTop=0;
-  dialog.querySelector('.close').focus({preventScroll:true});
 }
-function closeModal() {
-  if (dialog.open)dialog.close();
-  dialog.innerHTML='';
+function closeDialog(){
+  const d=el('modal');
+  if(d.open)d.close();
+  d.replaceChildren();
+  if(lastFocus?.isConnected)lastFocus.focus({preventScroll:true});
 }
-function showPreview() {
-  modal(board(state.data,true),'picture');
+function accessDialog(){
+  showDialog('<div class="eyebrow">'+icon('lock')+' Private demo</div><h2 id="modal-title">Enter your invitation</h2>'+
+    '<p>Use the code from your host. This demo uses OpenAI to create designs from your messages. Please use fictional details only.</p>'+
+    '<form id="access" autocomplete="off"><label for="code">Invite code</label><input type="password" id="code" maxlength="34" spellcheck="false" autocomplete="off" autocapitalize="characters" required aria-describedby="code-status" placeholder="Enter the 24-character code">'+
+    '<p id="code-status" role="alert">Never enter an API key here.</p><button id="unlock" class="primary" type="submit">Start designing '+icon('next')+'</button></form>','invite');
+  el('code').focus();
 }
-function compare() {
-  if(!state.previous)return;
-  modal('<div class="modal-pad"><div class="kicker">Concept renders</div><h2 id="modal-title" class="display">Compare designs</h2>'+
-    '<div class="comparison">'+[state.previous,state.data].map((d,i)=>'<figure>'+imageTag(fileFor(d),conceptName(d))+'<figcaption><strong>'+(i?'Current':'Previous')+'</strong><p>'+escapeText(conceptName(d))+'</p><p>'+escapeText(label(concept(d).metal))+'</p></figcaption></figure>').join('')+'</div>'+
-    '<p class="body-copy">These are visual references. Custom details, size and fit need a jeweler’s review.</p>'+
-    '<div class="modal-actions">'+btn('close','Keep current','primary')+btn('revert','Use previous look','secondary')+'</div></div>','wide');
+function about(){
+  showDialog('<div class="eyebrow">Private prototype</div><h2 id="modal-title">How the studio works</h2>'+
+    '<p>Describe any piece in a message. GPT-6.3 Astra develops the design brief. GPT Image 2.6 Flare creates a new concept and can edit the previous image when you change a detail.</p>'+
+    '<p>Your messages and generated references are processed by OpenAI through a private server. The demo keeps your chat in this tab and uses anonymous counters for its limits. Use fictional details only.</p>'+
+    '<p>Each chat lasts up to one hour, with up to seven messages and four images while the invitation has capacity. Refreshing clears this tab. Save anything important first.</p>'+
+    '<p>Concepts can miss details. A jeweler must verify materials, dimensions, stone count, feasibility, costs and timing. No real order or outgoing message is created.</p>'+
+    action('close','Got it','primary'));
 }
-function editExample(k) {
-  editingExample=k;
-  const choices=options(k,example).map(v=>{
-    const d={...example,[k]:v};
-    return btn('setExample',imageTag(fileFor(d))+'<span>'+escapeText(label(v))+'</span>','tile',v);
-  }).join('');
-  modal('<div class="modal-pad"><div class="kicker">Example ring</div><h2 class="display" id="modal-title">Choose a '+label(k).toLowerCase()+'</h2><div class="choices tiles '+(options(k,example).length===4?'four':'')+'">'+choices+'</div>'+
-    '<p class="body-copy">Use the example as a starting point when you’re ready.</p></div>','wide');
+function inspect(src,name,note,save=false){
+  showDialog('<div class="eyebrow">AI concept image</div><h2 id="modal-title">'+html(name)+'</h2><img class="single" src="'+src+'" alt="'+html(note)+'">'+
+    '<p>'+html(note)+'</p>'+(save?'<a class="primary" download="jewelry-concept.jpg" href="'+src+'">'+icon('save')+' Save image</a>':''),'zoom');
 }
-function info() {
-  modal('<div class="modal-pad"><div class="kicker">Demo mode</div><h2 class="display" id="modal-title">Try both sides</h2>'+
-    '<p>In <b>Customer</b>, tap a design or type an idea. Try “an oval ring in rose gold for under $2,000.” Change a detail, then review the brief.</p>'+
-    '<p>Switch to <b>Jeweler</b> at any time to see the request, open questions and a suggested reply. You can also explore an example.</p>'+
-    '<p class="body-copy">Lia uses scripted responses and original concept renders. All conversation data stays in this tab. Reloading clears it. No live AI, messaging, payments or orders are connected.</p>'+
-    btn('close','Try the demo','primary')+'</div>');
+function compare(ex=false,index=images.length-1){
+  const pair=ex?[original,plum]:[imageSrc(images[index-1]),imageSrc(images[index])];
+  if(!pair[0]||!pair[1])return;
+  const note=ex?revision:images[index].message;
+  showDialog('<div class="eyebrow">'+(ex?'Example from a real AI session':'Your design history')+'</div><h2 id="modal-title">'+(ex?'One change by text':'Compare concepts')+'</h2>'+
+    '<div class="pair">'+pair.map((src,i)=>'<figure><img src="'+src+'" alt="'+(i?'Revised':'Earlier')+' jewelry concept"><figcaption>'+(ex?(i?'Plum enamel':'Teal enamel'):'Concept '+(index+i))+'</figcaption></figure>').join('')+'</div>'+
+    '<blockquote>“'+html(note)+'”</blockquote><p>AI illustrations can vary. Check the details with a jeweler before requesting a quote.</p>'+
+    action('close',ex?'Back to the chat':'Keep designing','primary'),'comparison');
 }
-function sampleMessages() {
-  modal('<div class="modal-pad"><div class="kicker">Try a scenario</div><h2 id="modal-title" class="display">Pick a first message</h2>'+
-    '<p class="body-copy">Choose a sample to send in this chat, then make it your own.</p><div class="starter-list">'+
-    starters.map(([piece,name,text],i)=>btn('startSample',imageTag(fileFor(defaults[piece]))+'<span><strong>'+name+'</strong>'+escapeText(text)+'</span>','starter',String(i))).join('')+
-    '</div></div>','wide');
+function intro(){
+  return '<div class="hello"><div class="bubble">Hi, I’m Lia. What piece would you love to make?</div>'+
+    '<div class="bubble">Start with a story, a sketch in words, or a single detail. I’ll create a first image, then you can tell me what to change.</div></div>'+
+    (turns.length||pending?'':'<div class="example"><div class="eyebrow">From a real AI session</div>'+
+      '<div class="example-text"><img class="mobile-example" src="'+original+'" alt="AI concept of a teal enamel manta ray brooch"><blockquote>“'+prompt+'”</blockquote></div>'+
+      action('example',icon('compare')+' See the color revision','inline')+'</div>');
 }
-function confirmReset() {
-  modal('<div class="modal-pad"><div class="kicker">New consultation</div><h2 class="display" id="modal-title">Start over?</h2>'+
-    '<p>This clears the conversation and its jeweler brief from this tab.</p><div class="modal-actions">'+btn('clear','Start fresh','primary')+btn('close','Keep designing','secondary')+'</div></div>');
+function card(pic,i){
+  return '<aside class="photo-message"><button type="button" data-action="zoom" data-value="'+i+'" class="view-photo" aria-label="Open concept '+(i+1)+'"><img src="'+imageSrc(pic)+'" alt="'+html(pic.desc)+'"><span>'+icon('expand')+'</span></button>'+
+    '<div class="photo-body"><div class="eyebrow">AI concept '+String(i+1).padStart(2,'0')+'</div><h3>'+html(pic.title)+'</h3>'+
+    '<div class="photo-actions">'+(i>0?action('compare',icon('compare')+' Compare','inline',i):'')+action('brief','View brief '+icon('next'),'inline')+'</div></div></aside>';
 }
-function toast(text) {
-  const notice=$('#toast');
-  clearTimeout(toastTimer);
-  notice.textContent=text;notice.hidden=false;
-  toastTimer=setTimeout(()=>{notice.hidden=true;},2600);
+function turnMarkup(t){
+  return '<div class="turn">'+(t.message?'<div class="bubble mine" dir="auto">'+html(t.message)+'</div>':'')+
+    (t.answer?'<div class="bubble" dir="auto">'+html(t.answer)+'</div>':'')+
+    (t.picture!=null?card(images[t.picture],t.picture):'')+
+    (t.issue?'<div class="issue">'+html(t.issue)+'</div>':'')+'</div>';
 }
-function leadStatus(s) {return s.handed?'Ready for review':s.requestedHuman?'Human help requested':'Draft in progress';}
-function sellerState() {return usingSample?sample:state;}
-function nextSteps(s) {
-  const d=s.data;
-  const actions=outstanding(s);
-  return uniq([...actions,
-    'Review the stone options, grading reports, setting and fit with the buyer.',
-    'Prepare an itemized quote'+(described(d.budget)?' against the buyer’s budget.':' after the budget is agreed.'),
-    'Confirm the design and estimated timeline with the buyer before proceeding.'
-  ]);
-}
-function suggestedReply(s) {
-  const d=s.data;
-  const piece=customPiece(d)?'custom piece':cleanPiece(d);
-  const buyerLine=piece==='studs'?'your studs':'your '+piece;
-  const priority=!described(d.fit)?({ring:'Do you know the ring size, including the sizing system?',pendant:'Would you like a chain included, and if so, what length?',studs:'Do you have a preferred earring back?',other:'Do you have a sketch or approximate measurements?'})[d.piece]:
-    !described(d.budget)?'What total budget would you be comfortable with?':
-    !described(d.timing)?'Is there a date you need it by?':
-    !described(d.shape)?'Would you like me to compare two stone shapes for you?':
-    d.piece==='studs'&&/\d/.test(d.scale||'')&&!/total|cttw|ctw|each|per ear|per stud|combined/i.test(d.scale)?'Is that target weight per ear or for the pair?':
-    'Would you like to compare two options before we finalize the design?';
-  return 'Hi Avery, thanks for sharing your ideas for '+buyerLine+'. I’ll check '+(s.questions.length?'your questions and ':'')+'what’s possible'+(described(d.budget)?' within your budget':'')+' before quoting a price or timeline. '+(priority||'What would you like to make?');
-}
-function textBrief(s) {
-  const d=s.data;
-  return ['DIAMOND STUDIO · SIMULATED QUOTE REQUEST',leadStatus(s),'Fictional buyer · Avery L. · avery@example.com','','LAB-GROWN DIAMOND CONCEPT',
-    ...fields.map(k=>fieldLabel(k,d)+' — '+(described(d[k])?label(d[k]):'Open')),
-    ...(s.notes.length?['','DESIGN NOTES',...s.notes.map(t=>'• '+t)]:[]),
-    '','JEWELER CHECKLIST',...nextSteps(s).map((t,i)=>(s.checked.has(i)?'[x] ':'[ ] ')+t),
-    '','DRAFT REPLY',suggestedReply(s),'','Demo only. No price, stone, availability or delivery date has been confirmed. Nothing has been sent.'].join('\n');
-}
-async function copyBrief() {
-  const text=textBrief(sellerState());
-  try {
-    await navigator.clipboard.writeText(text);
-    toast('Demo brief copied');
-  } catch {
-    modal('<div class="modal-pad"><h2 class="display" id="modal-title">Copy the brief</h2><p class="body-copy">Select and copy this text on your device.</p><textarea aria-label="Jeweler brief" readonly>'+escapeText(text)+'</textarea></div>');
-    dialog.querySelector('textarea').select();
+function thread(scroll=true){
+  el('thread').innerHTML=intro()+turns.map(turnMarkup).join('')+
+    (pending?'<div class="progress"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span id="progress-text">'+html(pending)+'</span></div>':'');
+  if(scroll){
+    const end=()=>{const t=el('thread');t.scrollTop=t.scrollHeight};
+    end();requestAnimationFrame(end);
   }
 }
-function renderSeller() {
-  const s=sellerState();
-  const d=s.data;
-  const all=nextSteps(s);
-  const none=!d.piece&&!s.notes.length&&!s.turns.length;
-  const lead='<div class="lead-head"><div class="initials">AL</div><div><h3>Avery L.</h3><div class="body-copy">avery@example.com · Fictional buyer</div></div></div>';
-  const summary=none?'Start with a design':'Jeweler brief';
-  const heading='<header class="seller-header"><div><div class="kicker">'+(usingSample?'Completed example':'Current consultation')+'</div><h2 class="display">'+summary+'</h2></div>'+
-    '<div class="seller-controls">'+btn('example',usingSample?'Show current chat':'See a finished example','pill')+
-    (!none?btn('copy',icon('copy')+'Copy brief','primary'):'')+'</div></header>';
-  if(none) {
-    $('#jeweler').innerHTML=heading+'<section class="sheet empty"><div>'+imageTag(fileFor(defaults.ring),'Example oval solitaire')+'</div><div><h3 class="display">See what a jeweler gets</h3><p class="body-copy">The buyer’s selections, budget and questions will appear here as they chat. You can explore a completed example without changing the conversation.</p>'+btn('customer','Back to the chat','primary')+'</div></section>';
+function board(){
+  const p=current(),empty=!p;
+  const label=p?(stale?'Earlier AI concept':'AI concept '+String(images.length).padStart(2,'0')):'Example · AI concept';
+  const renderPending=pending&&session;
+  const graphic='<button class="art" type="button" data-action="'+(empty?'showExample':'zoom')+'" aria-label="'+html(label)+' · Enlarge '+(empty?'example':'design')+(renderPending?' · '+html(pending):'')+'">'+
+    '<img class="light" src="'+(empty?original:imageSrc(p))+'" alt="" aria-hidden="true"><img src="'+(empty?original:imageSrc(p))+'" alt="'+(p?html(p.desc):'Example of a teal and rose gold manta ray brooch')+'"><span class="badge">'+icon('sparkle')+label+'</span><span class="expand">'+icon('expand')+'</span>'+
+    (renderPending?'<span class="thinking">'+html(pending)+'</span>':'')+'</button>';
+  const details=p?'<div class="eyebrow">Your design</div><h2>'+html(p.title)+'</h2><p>'+html(p.desc)+'</p>':
+    '<div class="eyebrow">Made from a message</div><h2>Tidal Reverie</h2><p>Rose gold, teal enamel and three lab-grown diamonds in an Art Nouveau manta ray brooch.</p>';
+  el('board').innerHTML=graphic+'<div class="art-desc">'+details+(stale&&p?'<div class="caution">Earlier illustration. Your latest changes are in the brief.</div>':'')+
+    '<div class="art-actions">'+(p?(images.length>1?action('compare',icon('compare')+' Compare','inline'):'')+action('brief','Jeweler brief '+icon('next'),'primary'):action('example',icon('compare')+' Compare the two versions','secondary'))+'</div></div>';
+  const t=el('thumb');
+  t.hidden=empty;
+  t.innerHTML=empty?'':'<img alt="" src="'+imageSrc(p)+'">'+icon('expand');
+  $('.model').classList.toggle('compact',!!p);
+  el('brief-dot').hidden=!spec||briefOpen;
+}
+function autosize(){
+  const box=el('message');
+  const lines=getComputedStyle(box).lineHeight;
+  if(!lines||briefOpen)return;
+  box.rows=1;
+  const size=parseFloat(lines);
+  box.rows=Math.min(4,Math.max(1,Math.round((box.scrollHeight-12)/size)));
+  controls();
+}
+function controls(){
+  const input=el('message');
+  el('send').disabled=!input.value.trim()||working||allowed===0;
+  input.placeholder=allowed===0?'Message limit reached':turns.length?'Ask a question or change a detail…':'Describe your idea…';
+  input.readOnly=allowed===0;
+  el('disclosure').textContent=session?allowed+' message'+(allowed===1?'':'s')+' left · '+remainingImages+' image'+(remainingImages===1?'':'s')+' left · Private demo':'Sent to OpenAI · Use fictional details only';
+  $('[data-action="new"]').disabled=working;
+}
+function progress(value){
+  pending=value;
+  clearTimeout(progressTimer);
+  thread();board();controls();
+  if(value){
+    notify(value);
+    progressTimer=setTimeout(()=>{if(el('progress-text'))el('progress-text').textContent='Still working on the details…'},18000);
+  }
+}
+
+async function send(){
+  if(working||!allowed)return;
+  const box=el('message'),message=box.value.trim();
+  if(!message)return;
+  if(/\b(?:sk-|ghp_|xox[bap]-)[a-zA-Z0-9_-]{9,}|[\w.+-]+@[\w-]+\.[a-z]{2,}|(?:\d[ ().-]*){9,}|\b(?:https?|data):|www\./iu.test(message)||pass&&message.replace(/[\s-]/g,'').toUpperCase().includes(pass)){
+    announceError(notices.private);return;
+  }
+  if(!pass){accessDialog();return}
+  announceError('');working=true;
+  const t={message};turns.push(t);
+  box.value='';autosize();
+  if(matchMedia('(pointer:coarse)').matches)box.blur();
+  progress('Lia is reading your message…');
+  try{
+    if(!session)session=await request('connect',{});
+    const turn=await request('turn',{id:session.id,state:session.state,request:crypto.randomUUID(),message});
+    if(typeof turn.reply!=='string'||turn.model!=='gpt-6.3-astra')throw Error('answer');
+    session.state=turn.state;
+    t.answer=turn.reply;allowed=turn.turns;
+    if(turn.spec){
+      spec=turn.spec;
+      if(!['decline','clarify'].includes(turn.action)){reviewed=false;checks.clear()}
+    }
+    notify(t.answer);
+    if(turn.render){
+      stale=true;
+      if(remainingImages<=0){
+        t.issue='The image allowance for this chat is used. I updated your written brief.';
+      }else{
+        const previous=turn.reference?current()?.data:'';
+        progress(turn.reference?'Revising your concept…':'Creating your concept…');
+        try{
+          if(previous===undefined)throw Error('state');
+          const rendered=await request('render',{id:session.id,state:session.state,request:crypto.randomUUID(),image:previous});
+          if(rendered.model!=='gpt-image-2.6-flare'||!/^\/9j\/[A-Za-z0-9+/]+=*$/.test(rendered.image))throw Error('image');
+          session.state=rendered.state;
+          const desc=[spec?.piece,spec?.metal,spec?.construction].filter(Boolean).join(' · ')||'Custom jewelry concept';
+          t.picture=images.push({title:latestName(),desc,data:rendered.image,message})-1;
+          remainingImages=Math.max(0,remainingImages-1);
+          stale=false;
+          notify(t.answer+' Concept '+images.length+' is ready.');
+        }catch(err){
+          t.issue='Image unavailable. '+(notices[err.message]||notices.image)+' The written design is in your brief.';
+          if(err.message==='thread_limit')remainingImages=0;
+          notify(t.issue);
+        }
+      }
+    }
+  }catch(err){
+    turns.pop();if(!box.value)box.value=message;
+    if(err.message==='invite')pass='';
+    if(err.message==='thread_limit')allowed=0;
+    announceError(notices[err.message]||notices.network);
+  }finally{
+    working=false;progress('');
+    if(briefOpen)renderBrief();else autosize();
+    if(!briefOpen&&!el('modal').open&&!matchMedia('(pointer:coarse)').matches)box.focus({preventScroll:true});
+  }
+}
+const fields=[['piece','Piece'],['metal','Metal'],['stones','Stones'],['construction','Construction'],['finish','Finish'],['fit','Size & fit'],['personalization','Personal details'],['budget','Budget'],['timing','Timing']];
+function tasks(){
+  const basic=[];
+  if(!spec.fit)basic.push('Confirm dimensions, fit and how the piece will be worn.');
+  if(!spec.budget)basic.push('Ask for a comfortable budget before sourcing stones.');
+  if(!spec.timing)basic.push('Ask about a preferred date and any delivery constraints.');
+  return [...new Set([...spec.questions,...spec.open,...basic,'Check the concept against the written requirements, then confirm feasibility, an itemized quote and timing.'])];
+}
+function briefText(){
+  const line=v=>v.map(x=>'• '+x).join('\n');
+  return ['DIAMOND STUDIO · DEMO QUOTE REQUEST',latestName(),reviewed?'Reviewed in this demo · Unsent':'Draft · Unsent',
+    ...fields.map(([k,v])=>v+' — '+(spec[k]||'Open')),
+    '\nRequested by the buyer',line(spec.requested)||'See the design details.',
+    '\nDesign suggestions for approval',line(spec.proposed)||'None yet.',
+    '\nBefore quoting',tasks().map((v,i)=>(checks.has(i)?'[x] ':'[ ] ')+v).join('\n'),
+    '\nAI concept for discussion only. A jeweler must check the design, stones, feasibility, price and timing. No order has been placed.'].join('\n');
+}
+function saveBrief(){
+  if(!spec)return;
+  const data=new Blob([briefText()],{type:'text/plain;charset=utf-8'});
+  const link=document.createElement('a');link.href=URL.createObjectURL(data);
+  link.download='diamond-studio-brief.txt';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),2000);
+}
+async function copyBrief(){
+  if(!spec)return;
+  try{await navigator.clipboard.writeText(briefText());toast('Demo brief copied')}
+  catch{
+    showDialog('<div class="eyebrow">Unsent draft</div><h2 id="modal-title">Copy your brief</h2><textarea class="copyable" aria-label="Draft brief" readonly>'+html(briefText())+'</textarea>'+action('close','Done','primary'));
+    $('.copyable').select();
+  }
+}
+function renderBrief(){
+  const out=el('brief');
+  if(!spec){
+    out.innerHTML='<section class="empty sheet"><div class="avatar">'+icon('file')+'</div><h2>Your jeweler brief</h2><p>Once you describe a piece in the chat, your preferences and the jeweler’s open questions will appear here.</p>'+action('chat','Go to chat '+icon('next'),'primary')+'</section>';
     return;
   }
-  const picture=d.piece&&!customPiece(d)?'<div class="seller-picture">'+imageTag(fileFor(d),conceptName(d))+'<span class="badge">'+icon('gem')+(hasCustomVisual(d)?'Closest example':'Concept only')+'</span></div>':'';
-  const brief='<section class="sheet summary">'+picture+'<div class="section-pad">'+lead+'<div class="seller-title"><h3>Design details</h3><span class="state">'+leadStatus(s)+'</span></div>'+
-    '<p class="body-copy">Lab-grown diamond · '+(hasCustomVisual(d)?'Custom details require a sketch':'Visual reference only')+'</p>'+fieldGrid(s)+customerNotes(s)+'</div></section>';
-  const tasks='<section class="sheet todo section-pad"><div class="seller-title"><h3>Before quoting</h3><span id="remaining">'+(all.length-s.checked.size)+' open</span></div>'+
-    '<p class="body-copy">Review these points with the buyer. Checks apply only to this demo.</p><ul class="check-list">'+all.map((t,i)=>'<li><label><input type="checkbox" data-check="'+i+'" '+(s.checked.has(i)?'checked':'')+'><span>'+escapeText(t)+'</span></label></li>').join('')+'</ul></section>';
-  const draft='<section class="sheet section-pad draft"><div class="seller-title"><h3>Suggested reply</h3><span class="state">Unsent</span></div><p class="bubble">'+escapeText(suggestedReply(s))+'</p><p class="body-copy">A jeweler would review and send this personally.</p></section>';
-  const banner='<div class="lead-stats sheet">'+[['Budget target',d.budget],['Requested timing',d.timing],['Design status',s.handed?'Buyer reviewed':'Not handed off']].map(([name,val])=>'<div><span>'+name+'</span><strong>'+escapeText(described(val)?label(val):'Open')+'</strong></div>').join('')+'</div>';
-  $('#jeweler').innerHTML=heading+banner+brief+'<div class="seller-stack">'+tasks+draft+btn('customer',icon('speak')+'Back to the chat','secondary')+'<p class="notice">Simulated lead · No live customer data or outgoing messages</p></div>';
+  const photo=current();const open=tasks();
+  const list=(name,items)=>items.length?'<section class="subgroup"><h3>'+html(name)+'</h3><ul>'+items.map(x=>'<li dir="auto">'+html(x)+'</li>').join('')+'</ul></section>':'';
+  const detail=fields.filter(([k])=>k!=='personalization'||spec[k]).map(([k,v])=>'<div><dt>'+v+'</dt><dd dir="auto">'+html(spec[k]||'Open')+'</dd></div>').join('');
+  let lead='<header class="brief-top"><div><div class="eyebrow">Jeweler brief · Private demo</div><h2 dir="auto">'+html(latestName())+'</h2></div><div class="brief-actions">'+
+    action('copy',icon('copy')+' Copy brief','secondary')+action('save',icon('save')+' Save brief','primary')+'</div></header>';
+  lead+='<div class="metrics"><div><small>Buyer’s budget</small><strong>'+html(spec.budget||'Open')+'</strong></div><div><small>Requested timing</small><strong>'+html(spec.timing||'Open')+'</strong></div><div><small>Quote request</small><strong>'+(reviewed?'Reviewed · Unsent':'Draft · Unsent')+'</strong></div></div>';
+  lead+='<div class="split"><div class="sheet details">'+(photo?'<button type="button" class="brief-photo" data-action="zoom" aria-label="'+(stale?'Earlier illustration':'AI concept only')+' · Enlarge concept"><img src="'+imageSrc(photo)+'" alt="'+html(photo.desc)+'"><span class="badge">'+(stale?'Earlier illustration':'AI concept only')+'</span><span class="expand">'+icon('expand')+'</span></button>':'')+
+    '<section class="pad"><h3>Design details</h3><dl>'+detail+'</dl>'+
+    (photo?'<a href="'+imageSrc(photo)+'" download="jewelry-concept.jpg" class="inline">'+icon('save')+' Save concept image</a>':'')+'</section></div>';
+  lead+='<div class="stack"><div class="sheet pad"><header class="lead-id"><span>AL</span><div><strong>Avery L.</strong><small>Fictional buyer · avery@example.com</small></div></header>'+
+    list('Requested by the buyer',spec.requested)+list('Design suggestions for approval',spec.proposed)+'</div>'+
+    '<section class="sheet pad"><div class="row"><h3>Before quoting</h3><span id="count" class="count">'+(open.length-checks.size)+' open</span></div>'+
+    open.map((x,i)=>'<label class="task"><input type="checkbox" data-task="'+i+'" '+(checks.has(i)?'checked':'')+'><span dir="auto">'+html(x)+'</span></label>').join('')+
+    '<p class="small">These checks are local to this demo. A jeweler must confirm the design, materials, price and timing.</p></section>'+
+    '<div class="sheet pad"><h3>'+(reviewed?'Draft ready for review':'Request a jeweler’s review')+'</h3>'+
+    '<p>'+(reviewed?'Your simulated handoff is ready. Nothing has been sent. Save the brief and image for discussion.':'Check that the brief reflects your request. You can revise anything by sending Lia a message.')+'</p>'+
+    (reviewed?'':working?'<p>Waiting for the current design…</p>':action('review','Simulate handoff '+icon('next'),'primary'))+
+    action('chat',icon('chat')+' Back to the chat','secondary')+'</div></div></div>';
+  out.innerHTML=lead;
 }
-function selectView(v) {
-  view=v;
-  $('#buyer').hidden=v!=='customer';
-  $('#jeweler').hidden=v!=='seller';
-  for(const tab of document.querySelectorAll('nav button'))tab.setAttribute('aria-pressed',String(tab.dataset.act===view));
-  if (v==='seller') {usingSample=false;renderSeller();}
-  else draw();
-  window.scrollTo(0,0);
+function switchView(show){
+  briefOpen=show;
+  for(const k of ['chat','brief'])$('nav [data-action="'+k+'"]').setAttribute('aria-pressed',String(k===(show?'brief':'chat')));
+  el('studio').hidden=show;el('brief').hidden=!show;el('brief-dot').hidden=!spec||briefOpen;
+  document.body.classList.toggle('show-brief',show);
+  if(show)renderBrief();else{el('brief').replaceChildren();autosize()}
+  window.scrollTo({top:0,behavior:'instant'});
 }
-function reset() {
-  state=fresh();example={...defaults.ring};sample=sampleLead();usingSample=false;
-  editingExample=false;
-  input.value='';$('.send').disabled=true;
-  selectView('customer');
+function reset(){
+  if(working)return;
+  closeDialog();turns=[];images=[];spec=null;checks.clear();session=null;pending='';reviewed=false;stale=false;allowed=7;remainingImages=4;
+  el('message').value='';announceError('');switchView(false);thread();board();controls();notify('New conversation');
 }
-function act(action,value) {
-  if (dialog.open)closeModal();
-  switch (action) {
-    case 'pick':pick(state,value);break;
-    case 'help':chooseHelp(state);break;
-    case 'starters':return sampleMessages();
-    case 'startSample':converse(state,starters[Number(value)][2]);break;
-    case 'human':showBrief(state,'I’d like a jeweler to review this.',true);break;
-    case 'useDesign':revise(state,{...example},'Let’s start with the '+conceptName(example)+' in '+label(example.metal).toLowerCase()+'.','I’ll use that design as a starting point. You can change it anytime.');break;
-    case 'preview':return showPreview();
-    case 'compare':return compare();
-    case 'revert': {
-      const back=state.previous;
-      if(!back)return;
-      const updates={};
-      for(const key of ['piece','shape','setting','metal'])updates[key]=back[key];
-      revise(state,updates,'I prefer the previous look.','I’ve restored the previous design. Any unanswered choices are still open.');break;
+function requestReset(){
+  if(working)return;
+  if(!turns.length&&!el('message').value){reset();return}
+  showDialog('<div class="eyebrow">Private demo</div><h2 id="modal-title">Start over?</h2><p>This clears the messages, images and brief from this tab. Save any designs you want to keep first. Your invitation’s total allowance stays the same.</p>'+
+    action('clear','Start fresh','primary')+action('close','Keep this conversation','secondary'));
+}
+document.addEventListener('click',e=>{
+  const btn=e.target.closest('[data-action]');
+  if(!btn)return;
+  const k=btn.dataset.action,v=btn.dataset.value;
+  switch(k){
+    case 'about':about();break;
+    case 'close':closeDialog();break;
+    case 'new':requestReset();break;
+    case 'clear':reset();break;
+    case 'chat':switchView(false);break;
+    case 'brief':switchView(true);break;
+    case 'example':compare(true);break;
+    case 'showExample':inspect(original,'Tidal Reverie',prompt);break;
+    case 'compare':compare(false,v?Number(v):images.length-1);break;
+    case 'zoom':{
+      const pic=v?images[Number(v)]:current();if(pic)inspect(imageSrc(pic),pic.title,pic.desc,true);break;
     }
-    case 'edit':
-      if(!state.data.piece && ['shape','metal','setting'].includes(value) && stage(state)!=='review')return editExample(value);
-      startEdit(state,value);break;
-    case 'setExample':example[editingExample]=value;editingExample=false;draw();return showPreview();
-    case 'cancelEdit':state.edit=null;logTurn(state,'Let’s keep it as it was.','No changes made.');break;
-    case 'continue':resume(state);break;
-    case 'handoff':confirmHandoff(state);break;
-    case 'review':if(stage(state)!=='review')showBrief(state);break;
-    case 'reopen':state.handed=false;state.review=true;logTurn(state,'I’d like to change a detail.','Your brief is open for edits.');break;
-    case 'remove':{
-      const [key,index]=value.split('-');state[key].splice(Number(index),1);state.checked.clear();break;
-    }
-    case 'seller':case 'customer':return selectView(action);
-    case 'example':usingSample=!usingSample;renderSeller();return;
-    case 'copy':return copyBrief();
-    case 'reset':return confirmReset();
-    case 'clear':return reset();
-    case 'about':return info();
-    case 'close':return;
-    default:return;
+    case 'review':
+      if(spec&&!working){reviewed=true;renderBrief();window.scrollTo({top:0,behavior:'instant'});toast('Handoff simulated. Nothing sent.')}break;
+    case 'save':saveBrief();break;
+    case 'copy':copyBrief();break;
   }
-  draw();
-}
-document.addEventListener('click',event=>{
-  const button=event.target.closest('button[data-act]');
-  if(!button||button.disabled)return;
-  const keyboard=event.detail===0;
-  const hadDialog=dialog.open;
-  act(button.dataset.act,button.dataset.value);
-  if (keyboard&&!dialog.open&&!button.isConnected) {
-    const next=view==='seller'?$('#jeweler button'):thread.querySelector('.choices button,.review-card button');
-    (next||input).focus({preventScroll:true});
+});
+document.addEventListener('change',e=>{
+  if(!e.target.matches('[data-task]'))return;
+  const i=+e.target.dataset.task;checks[e.target.checked?'add':'delete'](i);
+  el('count').textContent=(tasks().length-checks.size)+' open';
+});
+document.addEventListener('submit',async e=>{
+  e.preventDefault();
+  if(e.target.id==='compose'){send();return}
+  if(e.target.id!=='access'||working)return;
+  const input=el('code'),submit=el('unlock'),status=el('code-status');
+  const code=input.value.trim().toUpperCase().replace(/[\s-]+/g,'');
+  if(!/^[A-HJ-NP-Z2-9]{24}$/.test(code)){status.textContent='Use the 24-character demo invitation, never an API key.';input.focus();return}
+  input.value='';submit.disabled=true;submit.textContent='Checking invite…';working=true;
+  try{
+    const opened=await request('connect',{},code);
+    if(!submit.isConnected)return;
+    if(opened.model!=='gpt-6.3-astra'||opened.artist!=='gpt-image-2.6-flare')throw Error('answer');
+    session=opened;pass=code;allowed=session.turns;remainingImages=session.images;
+    closeDialog();working=false;send();
+  }catch(err){
+    status.textContent=notices[err.message]||notices.network;input.focus();
+    submit.disabled=false;submit.textContent='Start designing';working=false;
+  }finally{
+    if(!submit.isConnected&&!pending){working=false;controls()}
   }
-  if(hadDialog&&!dialog.open&&!keyboard&&view==='customer')requestAnimationFrame(scrollToReply);
 });
-$('#jeweler').addEventListener('change',event=>{
-  if(!event.target.hasAttribute('data-check'))return;
-  const s=sellerState(),i=Number(event.target.dataset.check);
-  if(event.target.checked)s.checked.add(i);else s.checked.delete(i);
-  $('#remaining').textContent=(nextSteps(s).length-s.checked.size)+' open';
+el('message').addEventListener('input',()=>{if(alertText)announceError('');autosize()});
+el('message').addEventListener('keydown',e=>{
+  if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();send()}
 });
-dialog.addEventListener('click',event=>{
-  if(event.target!==dialog)return;
-  const r=dialog.getBoundingClientRect();
-  if(event.clientX<r.left||event.clientX>r.right||event.clientY<r.top||event.clientY>r.bottom)closeModal();
+el('modal').addEventListener('cancel',e=>{e.preventDefault();closeDialog()});
+el('modal').addEventListener('click',e=>{
+  if(e.target!==el('modal'))return;
+  const r=e.target.getBoundingClientRect();
+  if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)closeDialog();
 });
-input.addEventListener('input',()=>{$('.send').disabled=!input.value.trim();});
-$('#compose').addEventListener('submit',event=>{
-  event.preventDefault();
-  const text=input.value.trim();
-  if(!text)return;
-  input.value='';$('.send').disabled=true;
-  converse(state,text);draw();
-  if(!matchMedia('(pointer: coarse)').matches)input.focus({preventScroll:true});else input.blur();
-});
-draw();
+window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()});
+thread(false);board();controls();
