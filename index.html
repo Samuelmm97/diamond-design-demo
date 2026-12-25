@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+  <meta name="theme-color" content="#f8f8f5">
+  <meta name="robots" content="noindex,nofollow">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; object-src 'none'; connect-src 'none'; form-action 'none'; base-uri 'none'">
+  <meta name="description" content="Try a simulated jewelry design chat. Choose a lab-grown diamond, refine the concept and see the jeweler’s brief.">
+  <title>Diamond Studio · Interactive consultation demo</title>
+  <link rel="icon" href="./assets/gem.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./studio.css">
+  <link rel="preload" href="./assets/ring-oval-solitaire-yellow.webp" as="image">
+  <script src="./consultation.js" defer></script>
+  <script src="./studio.js" defer></script>
+</head>
+<body>
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="gem" viewBox="0 0 36 36"><path d="M18 1 32 9v17L18 35 4 26V9Z M18 1v8l8 5 6-5 M18 9l-8 5-6-5m6 5v9l8 5 8-5v-9m-16 9-6 3m22-3 6 3m-14 2v7M10 14l8 14 8-14Z M18 9l-5 9m5-9 5 9"/></symbol>
+    <symbol id="star" viewBox="0 0 32 32"><path d="M15 2c0 8-5.4 14-13 14 7.6 0 13 5.6 13 14 0-8.4 5.6-14 13-14-7.4 0-13-6-13-14Z"/><path d="M26 1v9M21.5 5.5h9M6 23v6m-3-3h6"/></symbol>
+    <symbol id="person" viewBox="0 0 24 24"><circle cx="12" cy="7.5" r="3.75"/><path d="M4.3 20v-1.3a5.4 5.4 0 0 1 5.4-5.4h4.6a5.4 5.4 0 0 1 5.4 5.4V20"/></symbol>
+    <symbol id="shop" viewBox="0 0 24 24"><path d="M4 10.5V21h16V10.5M3 8l2-5h14l2 5v1a3 3 0 0 1-6 0 3 3 0 0 1-6 0 3 3 0 0 1-6 0ZM9 21v-6h6v6M9 9l.75-6M15 9l-.75-6"/></symbol>
+    <symbol id="reset" viewBox="0 0 24 24"><path d="M3.5 5v5h5M3.9 9.7A8.4 8.4 0 1 1 4 15"/></symbol>
+    <symbol id="info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.5"/></symbol>
+    <symbol id="plus" viewBox="0 0 24 24"><path d="M4 12h16M12 4v16"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12m0-12L6 18"/></symbol>
+    <symbol id="edit" viewBox="0 0 24 24"><path d="m4 15 11-11a3.54 3.54 0 0 1 5 5L9 20l-6 1Zm9-9 5 5"/></symbol>
+    <symbol id="check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+    <symbol id="speak" viewBox="0 0 24 24"><path d="M20.5 11.25c0 4.7-3.9 8.25-8.7 8.25q-1.9 0-3.6-.65L3 20.6l1.65-5.1a8 8 0 0 1-1.35-4.25C3.3 6.7 7 3 11.8 3s8.7 3.7 8.7 8.25ZM8 11h.2m3.7 0h.2m3.7 0h.2"/></symbol>
+    <symbol id="expand" viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></symbol>
+    <symbol id="send" viewBox="0 0 24 24"><path d="m21 3-7.5 18-3-7.5L3 10.4ZM10.5 13.5 21 3"/></symbol>
+    <symbol id="list" viewBox="0 0 24 24"><path d="M8 4H5v17h14V4h-3M9 3h6v4H9Zm-.5 9h7m-7 4h5"/></symbol>
+    <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M4 16h-.5a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h11a1 1 0 0 1 1 1v.5"/></symbol>
+    <symbol id="drop" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></symbol>
+  </svg>
+  <header class="bar">
+    <div class="bar-inner">
+      <h1><svg class="logo" aria-hidden="true"><use href="#gem"/></svg>Diamond Studio</h1>
+      <nav aria-label="Demo perspective">
+        <button type="button" data-act="customer" aria-pressed="true"><svg aria-hidden="true"><use href="#person"/></svg>Customer</button>
+        <button type="button" data-act="seller" aria-pressed="false"><svg aria-hidden="true"><use href="#shop"/></svg>Jeweler</button>
+      </nav>
+      <div class="utilities">
+        <button type="button" class="mode" data-act="about" aria-label="About demo mode">Demo mode <svg aria-hidden="true"><use href="#info"/></svg></button>
+        <button type="button" class="reset" data-act="reset" aria-label="Start over"><svg aria-hidden="true"><use href="#reset"/></svg><span>Start over</span></button>
+      </div>
+    </div>
+  </header>
+  <main id="buyer">
+    <section class="chat sheet" aria-label="Design conversation">
+      <header class="guide">
+        <div class="avatar"><svg aria-hidden="true"><use href="#star"/></svg></div>
+        <div class="agent"><h2>Lia</h2><p>AI jewelry guide</p></div>
+        <div id="stage"></div>
+        <button type="button" id="mobile-preview" data-act="preview" aria-label="Open concept preview"></button>
+      </header>
+      <div class="thread" id="thread" tabindex="0" aria-label="Messages and choices"></div>
+      <div id="live" class="sr" aria-live="polite" aria-atomic="true"></div>
+      <footer class="dock">
+        <button type="button" data-act="handoff" id="send-brief" class="primary" hidden><svg aria-hidden="true"><use href="#shop"/></svg>Simulate jeweler handoff</button>
+        <form id="compose" autocomplete="off">
+          <label for="message" class="sr">Message Lia</label>
+          <input id="message" maxlength="320" spellcheck="false" autocomplete="off" placeholder="Message Lia…" enterkeyhint="send">
+          <button class="send" type="submit" aria-label="Send message" disabled><svg aria-hidden="true"><use href="#send"/></svg></button>
+        </form>
+        <div class="notice">Simulated chat · Use fictional details only</div>
+      </footer>
+    </section>
+    <aside id="concept" class="sheet board" aria-label="Concept preview"></aside>
+  </main>
+  <main id="jeweler" hidden></main>
+  <dialog id="dialog" aria-labelledby="modal-title"></dialog>
+  <div role="status" id="toast" hidden></div>
+  <noscript>This interactive prototype needs JavaScript to run.</noscript>
+</body>
+</html>
