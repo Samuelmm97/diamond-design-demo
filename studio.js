@@ -175,9 +175,11 @@ function restoreChat(saved,opened){
   el('message').value=draft||saved.draft||'';
   el('resume-note').hidden=true;refresh();autosize();
   const state=chatState();
-  if((state.photo&&!latestReference())||(!state.photo&&state.history.some(h=>h.sharedJewelryReference))){
-    announceError('This saved chat needs the original photo. Reattach it to continue. You can still save your brief.');
+  if(!state.photo&&state.history.some(h=>h.sharedJewelryReference)){
+    announceError('This saved chat needs a new photo message. You can still save your brief.');
     if(saved.waiting&&!saved.waiting.submitted){checkpoint();return}
+  }else if(state.photo&&!latestReference()&&!state.pending){
+    announceError('Reattach the original photo with your next message to keep working from it.');
   }
   if(saved.waiting){
     const info=saved.waiting;
@@ -188,7 +190,7 @@ function restoreChat(saved,opened){
       t.issue=startNote;
       refresh();
     }
-  }else if(state.pending&&state.renderId&&turns.at(-1)?.issue==='Preview unavailable. '+notices.absent+' Your written brief is still here.'){
+  }else if(state.pending&&state.renderId&&[notices.absent,notices.missing_photo].some(reason=>turns.at(-1)?.issue==='Preview unavailable. '+reason+' Your written brief is still here.')){
     // An older screen discarded its retry button after a confirmed missing job.
     // Recheck the same signed design before offering an explicit start.
     const turn=turns.at(-1);
@@ -264,6 +266,37 @@ async function readPicture(file){
     if(ticket===readNumber)announceError(/^Please |^Try |^Couldn’t /.test(err.message)?err.message:notices.attachment);
   }finally{if(ticket===readNumber){reading=false;referenceTray()}}
 }
+// Older tabs saved the brief and a signed photo fingerprint but omitted the photo.
+function needsOriginal(){
+  return !!(recovery&&!recovery.submitted&&chatState().photo&&!latestReference());
+}
+async function restoreOriginal(file){
+  if(!file||!needsOriginal()||reading||working||preview)return;
+  const job=recovery,state=chatState(),ticket=++readNumber;
+  reading=true;announceError('');referenceTray();
+  try{
+    const data=await jewelryReference.prepare(file),hash=await sourceHash(data);
+    if(ticket!==readNumber||job!==recovery||!session||chatState().renderId!==state.renderId)return;
+    if(hash!==state.photo){
+      announceError('That’s a different image. Choose the same original photo, without edits or cropping. Nothing was sent.');
+      return;
+    }
+    const source=turns.findLast(t=>!t.unsent&&t.number===state.photoTurn)||job.turn;
+    source.file=data;source.photoHash=hash;delete source.wasAttached;
+    job.picture=previewDetails(job.turn,state.photoMode);
+    job.turn.issue='Original photo matched. Start preview uses the budget for one image. Your text won’t be sent again.';
+    refresh();await checkpoint();
+    if(ticket===readNumber&&job===recovery)notify(job.turn.issue);
+  }catch{
+    if(ticket===readNumber)announceError('I couldn’t read that photo. Choose the same original file. Nothing was sent.');
+  }finally{if(ticket===readNumber){reading=false;referenceTray()}}
+}
+// Make the control available even if a tab still has the previous HTML.
+const recoverPicker=el('file-picker').cloneNode(false);
+recoverPicker.id='recover-original';
+recoverPicker.setAttribute('aria-label','Restore the original reference photo');
+el('file-picker').after(recoverPicker);
+recoverPicker.addEventListener('change',e=>{const file=e.target.files?.[0];e.target.value='';restoreOriginal(file)});
 function removePicture(){
   ++readNumber;reading=false;attached='';el('file-picker').value='';referenceTray();
 }
@@ -353,6 +386,15 @@ function previewMarkup(){
     '<div class="preview-actions">'+(ready?action('reveal','Show now','inline'):action('about','Timing','inline'))+
     action('stop','Cancel preview','inline')+'</div></div>';
 }
+function previewIssue(t){
+  if(!t.issue)return '';
+  const retry=recovery?.turn===t;
+  if(retry&&needsOriginal()){
+    return '<div class="issue">Your brief is saved. Choose the original photo again to start this preview without repeating your message.'+
+      action('restore-photo','Reattach original photo','secondary retry')+'</div>';
+  }
+  return '<div class="issue">'+html(t.issue)+(retry?action('recover',recovery.submitted?'Check preview':'Start preview','secondary retry'):'')+'</div>';
+}
 function turnMarkup(t){
   return '<div class="turn">'+
     (t.file?'<button class="shared" type="button" data-value="'+t.number+'" data-action="sent-reference" aria-label="View jewelry reference"><img src="'+imageSrc({data:t.file})+'" alt="Shared jewelry sketch or photo"><span>Reference</span></button>':'')+
@@ -361,7 +403,7 @@ function turnMarkup(t){
     (t.answer?'<div class="bubble" dir="auto">'+html(t.answer)+'</div>':'')+
     (t.cue?'<div class="bubble preview-cue">'+html(t.cue)+'</div>':'')+
     (t.picture!=null?card(images[t.picture],t.picture):'')+
-    (t.issue?'<div class="issue">'+html(t.issue)+(recovery?.turn===t?action('recover',recovery.submitted?'Check preview':'Start preview','secondary retry'):'')+'</div>':'')+'</div>';
+    previewIssue(t)+'</div>';
 }
 function thread(scroll=true){
   const stage=el('thread');
@@ -576,7 +618,7 @@ function resumeDelivery(){
   }
 }
 function retryPreview(){
-  if(!recovery||working||preview||!session)return;
+  if(!recovery||working||preview||!session||needsOriginal())return;
   const j=recovery;recovery=null;
   const job={request:j.request,reference:j.reference,turn:j.turn,picture:j.picture,started:j.started,
     phase:j.submitted?'checking':'intro',submitted:j.submitted,autoChecked:!!j.autoChecked,controller:newRequests()};
@@ -767,6 +809,7 @@ document.addEventListener('click',e=>{
     case 'view-ref':showReference(attached);break;
     case 'sent-reference':showReference(turns.find(t=>t.number===Number(v))?.file);break;
     case 'stop':cancelPreview();break;
+    case 'restore-photo':if(needsOriginal()&&!working&&!reading)recoverPicker.click();break;
     case 'recover':retryPreview();break;
     case 'resume':accessDialog(true);break;
     case 'discard':requestReset();break;
