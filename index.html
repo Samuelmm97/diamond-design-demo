@@ -6,24 +6,27 @@
   <meta name="theme-color" content="#f8f8f5">
   <meta name="robots" content="noindex,nofollow">
   <meta name="referrer" content="no-referrer">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; object-src 'none'; connect-src https://diamond-design-demo.menagedsamuel.workers.dev; form-action 'none'; base-uri 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data: blob:; object-src 'none'; connect-src https://diamond-design-demo.menagedsamuel.workers.dev; form-action 'none'; base-uri 'none'">
   <meta name="description" content="Describe a custom piece of jewelry. See it take shape in an original AI image, refine it by text and review the design brief. Private prototype.">
   <meta property="og:type" content="website">
   <meta property="og:title" content="Diamond Studio · Design by text">
   <meta property="og:description" content="Describe a piece, see a new AI concept and refine it by text. Private jewelry demo.">
   <meta property="og:url" content="https://samuelmm97.github.io/diamond-design-demo/">
-  <meta property="og:image" content="https://samuelmm97.github.io/diamond-design-demo/assets/manta.jpg">
-  <meta property="og:image:alt" content="AI concept of a teal enamel and rose gold manta ray brooch">
-  <meta property="og:image:width" content="1024">
-  <meta property="og:image:height" content="1024">
+  <meta property="og:image" content="https://samuelmm97.github.io/diamond-design-demo/assets/oval.jpg">
+  <meta property="og:image:alt" content="AI concept of an oval lab diamond solitaire in yellow gold">
+  <meta property="og:image:width" content="1254">
+  <meta property="og:image:height" content="1254">
   <title>Diamond Studio · Design by text</title>
   <link rel="icon" href="./assets/gem.svg">
-  <link rel="preload" as="image" href="./assets/manta.jpg">
-  <link rel="stylesheet" href="./studio.css?v=2">
-  <script defer src="./studio.js?v=2"></script>
+  <link rel="preload" as="image" href="./assets/oval.jpg">
+  <link rel="stylesheet" href="./studio.css?v=3">
+  <script defer src="./reference.js?v=3"></script>
+  <script defer src="./studio.js?v=3"></script>
 </head>
 <body>
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="photo-icon" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="4"/><circle cx="9" cy="9" r="2"/><path d="m4 18 5-5 3 3 4-5 5 5"/></symbol>
+    <symbol id="clock-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></symbol>
     <symbol id="gem" viewBox="0 0 36 36"><path d="M18 1 32 9v17L18 35 4 26V9Z M18 1v8l8 5 6-5 M18 9l-8 5-6-5m6 5v9l8 5 8-5v-9m-16 9-6 3m22-3 6 3m-14 2v7M10 14l8 14 8-14Z"/></symbol>
     <symbol id="sparkle" viewBox="0 0 32 32"><path d="M15 2c0 8-5.4 14-13 14 7.6 0 13 5.6 13 14 0-8.4 5.6-14 13-14-7.4 0-13-6-13-14Z M26 1v9M21.5 5.5h9M6 23v6m-3-3h6"/></symbol>
     <symbol id="chat" viewBox="0 0 24 24"><path d="M20.5 11.25c0 4.7-3.9 8.25-8.7 8.25q-1.9 0-3.6-.65L3 20.6l1.65-5.1a8.4 8.4 0 0 1-1.35-4.25C3.3 6.7 7 3 11.8 3s8.7 3.7 8.7 8.25ZM8 11h.2m3.7 0h.2m3.7 0h.2"/></symbol>
@@ -44,11 +47,11 @@
     <div class="bar-inner">
       <h1><svg class="logo" aria-hidden="true"><use href="#gem"/></svg>Diamond Studio</h1>
       <nav aria-label="Workspace">
-        <button data-action="chat" aria-pressed="true"><svg aria-hidden="true"><use href="#chat"/></svg>Chat</button>
+        <button data-action="chat" aria-pressed="true"><svg aria-hidden="true"><use href="#chat"/></svg><span class="ai-short">AI </span>Chat</button>
         <button data-action="brief" aria-pressed="false"><svg aria-hidden="true"><use href="#file"/></svg>Jeweler brief<span id="brief-dot" hidden></span></button>
       </nav>
       <div class="tools">
-        <button data-action="about" class="about" aria-label="About this private demo">Private demo <svg aria-hidden="true"><use href="#info"/></svg></button>
+        <button data-action="about" class="about" aria-label="Private demo and preview timing">Private demo <svg aria-hidden="true"><use href="#info"/></svg></button>
         <button data-action="new" class="new" aria-label="Start over"><svg aria-hidden="true"><use href="#reset"/></svg><span>Start over</span></button>
       </div>
     </div>
@@ -64,7 +67,10 @@
       <div id="thread" tabindex="0" aria-label="Design messages"></div>
       <footer class="composer">
         <div id="alert" role="alert" hidden></div>
+        <div id="attachment-tray" hidden></div>
+        <input type="file" id="file-picker" accept="image/jpeg,image/png,image/webp" hidden aria-label="Choose a jewelry reference">
         <form id="compose" autocomplete="off">
+          <button type="button" id="attach-photo" data-action="attach" aria-label="Attach a jewelry photo or sketch" title="Attach a jewelry photo or sketch"><svg aria-hidden="true"><use href="#photo-icon"/></svg></button>
           <label for="message" class="sr">Message Lia</label>
           <textarea autocomplete="off" id="message" dir="auto" maxlength="800" placeholder="Describe your idea…" rows="1" enterkeyhint="send" spellcheck="false"></textarea>
           <button type="submit" id="send" aria-label="Send message" disabled><svg aria-hidden="true"><use href="#icon-send"/></svg></button>

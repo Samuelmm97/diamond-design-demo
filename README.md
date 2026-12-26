@@ -1,23 +1,29 @@
 # Diamond Studio
 
-A private, invitation-only prototype for designing jewelry in a text conversation. The public page shows an example from a genuine AI consultation. The lettering, settings and stones in generated images are illustrative. A jeweler must confirm dimensions, construction, materials, availability, price and timing.
+[Open Diamond Studio](https://samuelmm97.github.io/diamond-design-demo/) to explore a private AI jewelry consultation. The public page compares two illustrative oval rings. New conversations require an invitation from the host.
 
-## Try the consultation
+## Try a design
 
-1. Open [Diamond Studio](https://samuelmm97.github.io/diamond-design-demo/) and describe an original piece in your own words. Include anything important to you, such as fit, a personal motif or a target budget.
-2. When prompted, enter the demo invitation supplied separately by your host. Never enter an API key.
-3. Ask for a specific change. You can compare the new image with the previous version.
-4. Open **Jeweler brief** to review buyer preferences, suggested details and questions for the bench. You can save the draft and the image locally. **Simulate handoff** only updates the screen.
-5. **Start over** clears this conversation. The invitation has a shared, limited allowance across conversations. Refreshing clears this tab.
+1. Text Lia in your own words. For example, “I’m looking for an oval lab diamond on a plain yellow gold band. Can it sit low enough for everyday wear?”
+2. Optionally attach a close-up photo or a sketch of the jewelry. Tell Lia what you want to keep or change. You can also send the picture by itself and discuss it first.
+3. Enter your demo invitation when prompted. Never enter an API key. Lia can answer questions about settings or prepare a design when the main details are clear.
+4. Ask for a change, such as “Add a little pavé to the shoulders and keep the rest the same.” Compare the two concepts or save an image to your device.
+5. Open **Jeweler brief** to review the buyer’s requests, proposed details, budget, timing and open questions. Save the draft locally or simulate a handoff. Nothing is sent to a jeweler.
+
+## Preview timing
+
+A visual arrives as a separate message after AI generation. **Private demo** lets you choose delivery as soon as the image is ready or a scheduled reveal after about two minutes. If generation takes longer, delivery waits for the actual image. Once it’s ready, **Show now** or a new message reveals it early.
+
+You can draft and queue one follow-up during generation, edit the queued message or cancel a preview. An in-progress request may still count. Refreshing clears the tab, ends any pending reveal and requires a new sign-in. **Start over** keeps the invitation in the current tab and clears the conversation. It does not reset the shared allowance.
 
 ## Privacy and limits
 
-Use fictional examples only. Never provide personal details or payment information. Design messages and prior generated images are processed by OpenAI through a separate, authenticated service. This prototype places no orders, sends no external messages and has no shop, inbox or payment integration.
+Use fictional examples. Leave out personal or payment details. Choose a jewelry-only picture you have permission to share, without faces, private labels or identifying text. The browser accepts still JPEG, PNG and WebP files up to 8 MB, reduces the picture to at most 640 pixels on its longest side and removes file metadata. The visual content remains visible. OpenAI processes the reduced picture when you send it, along with your messages. Lia uses visual details as inspiration. The image editor uses the earlier AI concept for revisions.
 
-A consultation may last up to one hour, seven design messages and four images, subject to invitation availability. The server uses GPT-6.3 Astra for the conversation and brief, and GPT Image 2.6 Flare for concept generation and image edits. If either service is unavailable, the interface shows the issue.
+GPT-6.3 Astra guides the consultation and prepares the brief. GPT Image 2.6 Flare creates and edits illustrations. The interface reports service errors. Each chat can last up to an hour with up to seven messages and four previews, subject to the invitation’s remaining allowance.
+
+AI illustrations are concepts. A jeweler must verify proportions, setting security, stone details, feasibility, availability, price and timing. This prototype has no messaging, shop, ordering or payment integration.
 
 ## Project
 
-GitHub Pages serves the static interface from this repository. There is no build step. The private server and credentials are separate. Local copies and forks cannot enable the private service by changing the web page.
-
-The two example brooch images were generated for this prototype. The bundled DM Sans and Cormorant Garamond fonts use the SIL Open Font License 1.1. The licenses are in `assets`.
+GitHub Pages serves this static site without a build step. The private service and its credentials are separate. Both example illustrations were created for this demo. The DM Sans and Cormorant Garamond fonts use the SIL Open Font License 1.1. The licenses are in `assets`.
