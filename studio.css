@@ -416,3 +416,10 @@ dialog .primary,dialog .secondary{width:100%;margin-top:16px}
  .art-desc .eyebrow{display:none}
  .art-desc{padding-block:6px}
 }
+
+.issue .retry{display:flex;margin-top:11px;padding:9px 14px;min-height:40px;color:#113f36;background:#fff;border:1px solid #c3d0c7}
+#resume-note{display:flex;align-items:center;gap:12px;margin:10px var(--pad) 0;border:1px solid #dce5dd;background:#f2f7f2;border-radius:14px;padding:11px 14px}
+#resume-note strong{font-size:.92rem}#resume-note small{display:block;font-size:.79rem;color:#53675e}
+#resume-note div{margin-right:auto}#resume-note .inline{font-size:.87rem}
+#resume-note [data-action="discard"]{color:#80502e}
+@media(max-width:420px){#resume-note{padding:9px 11px;gap:9px}#resume-note strong{font-size:.83rem}#resume-note small{font-size:.73rem}}

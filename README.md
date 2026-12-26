@@ -14,11 +14,13 @@
 
 A visual arrives as a separate message after AI generation. **Private demo** lets you choose delivery as soon as the image is ready or a scheduled reveal after about two minutes. If generation takes longer, delivery waits for the actual image. Once it’s ready, **Show now** or a new message reveals it early.
 
-You can draft and queue one follow-up during generation, edit the queued message or cancel a preview. An in-progress request may still count. Refreshing clears the tab, ends any pending reveal and requires a new sign-in. **Start over** keeps the invitation in the current tab and clears the conversation. It does not reset the shared allowance.
+You can draft and queue a follow-up during generation or cancel the reveal. An in-progress request may still count. Each preview uses one signed request. If the connection drops, the app checks for the same image automatically. **Check preview** retries delivery without ordering a new generation. Results expire after 15 minutes or when the chat expires, whichever comes first.
+
+After a reload, choose **Resume** and re-enter the same invitation. A temporary encrypted copy in this browser tab keeps the conversation, brief and most recent AI concept for up to one hour when browser storage is available. The invitation and uploaded reference pictures are excluded. Large sessions may omit older previews. Save anything important before leaving the tab. **Start over** clears the local copy and keeps the invitation in memory until the page closes. It does not reset the shared allowance.
 
 ## Privacy and limits
 
-Use fictional examples. Leave out personal or payment details. Choose a jewelry-only picture you have permission to share, without faces, private labels or identifying text. The browser accepts still JPEG, PNG and WebP files up to 8 MB, reduces the picture to at most 640 pixels on its longest side and removes file metadata. The visual content remains visible. OpenAI processes the reduced picture when you send it, along with your messages. Lia uses visual details as inspiration. The image editor uses the earlier AI concept for revisions.
+Use fictional examples. Leave out personal or payment details. Choose a jewelry-only picture you have permission to share, without faces, private labels or identifying text. The browser accepts still JPEG, PNG and WebP files up to 8 MB, reduces the picture to at most 640 pixels on its longest side and removes file metadata. The visual content remains visible. OpenAI processes the reduced picture when you send it, along with your messages. Lia uses visual details as inspiration. The image editor uses the earlier AI concept for revisions. The service temporarily encrypts the image request and result so an interrupted download can resume.
 
 GPT-6.3 Astra guides the consultation and prepares the brief. GPT Image 2.6 Flare creates and edits illustrations. The interface reports service errors. Each chat can last up to an hour with up to seven messages and four previews, subject to the invitation’s remaining allowance.
 

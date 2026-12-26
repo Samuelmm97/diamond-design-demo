@@ -46,22 +46,138 @@ const notices={
  demo_limit:'The private demo allowance has been used. You can still save the brief.',
  duplicate:'That request was already processed. No duplicate was submitted.',
  image:'The generated image didn’t come through. Your design details are still here.',
- network:'Couldn’t reach the studio. Check your connection and try again.'
+ network:'The studio didn’t respond. Your draft is still here.',
+ delivery:'The preview download was interrupted.',
+ not_ready:'Your preview is still being prepared.',
+ interrupted:'Generation was interrupted. Nothing was resubmitted.',
+ absent:'The preview didn’t start.',
+ gone:'This preview is no longer stored. No new image was requested.',
+ saved:'Use the same invitation to resume this chat.'
 };
 async function request(kind,data,access=pass,abort=newRequests()){
-  const timer=setTimeout(()=>abort.abort(),kind==='render'?115000:70000);
+  const local=newRequests(),stop=()=>local.abort();
+  const quick=['preview','status','result'].includes(kind);
+  const timer=setTimeout(stop,quick?(kind==='result'?28000:14000):70000);
+  abort.signal.addEventListener('abort',stop,{once:true});
   try{
+    if(abort.signal.aborted)throw Error('network');
     const res=await fetch(api+kind,{method:'POST',cache:'no-store',credentials:'omit',redirect:'error',
       headers:{'Content-Type':'application/json','Authorization':'Bearer '+access},
-      body:JSON.stringify(data),signal:abort.signal});
-    if(!res.headers.get('Content-Type')?.includes('application/json'))throw Error('network');
+      body:JSON.stringify(data),signal:local.signal});
+    const type=res.headers.get('Content-Type')||'';
+    if(kind==='result'&&res.ok&&type.includes('image/jpeg')){
+      const bytes=new Uint8Array(await res.arrayBuffer());
+      if(bytes.length<1000||bytes.length>1350000||bytes[0]!==255||bytes[1]!==216||bytes[2]!==255)throw Error('delivery');
+      return await new Promise((resolve,reject)=>{
+        const reader=new FileReader();
+        reader.onload=()=>resolve(String(reader.result).split(',')[1]);
+        reader.onerror=()=>reject(Error('delivery'));
+        reader.readAsDataURL(new Blob([bytes],{type:'image/jpeg'}));
+      });
+    }
+    if(!type.includes('application/json'))throw Error('network');
     const body=await res.json();
     if(!res.ok)throw Error(Object.hasOwn(notices,body.error)?body.error:'unavailable');
     if(!body?.state?.payload||!body.state.proof)throw Error('answer');
     return body;
-  }catch(e){
-    throw Error(Object.hasOwn(notices,e.message)?e.message:'network');
-  }finally{clearTimeout(timer)}
+  }catch(e){throw Error(Object.hasOwn(notices,e.message)?e.message:'network')}
+  finally{clearTimeout(timer);abort.signal.removeEventListener('abort',stop)}
+}
+
+// A per-tab encrypted recovery copy. Neither the invitation nor a buyer's photo is written to storage.
+const archiveKey='diamond-chat.4';
+const textBytes=value=>new TextEncoder().encode(value);
+const b64buf=bytes=>{let text='';for(let i=0;i<bytes.length;i+=16384)text+=String.fromCharCode(...bytes.subarray(i,i+16384));return btoa(text)};
+const buf64=str=>{const bin=atob(str),out=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)out[i]=bin.charCodeAt(i);return out};
+let saveRevision=0,saveTimer,restoreMode=false,saveNote=false;
+function discardSaved(){
+  ++saveRevision;clearTimeout(saveTimer);
+  try{sessionStorage.removeItem(archiveKey)}catch{}
+}
+function savedChat(){
+  try{
+    const record=JSON.parse(sessionStorage.getItem(archiveKey));
+    if(record&&record.until>Date.now()&&typeof record.box==='string'&&record.box.length<3400000)return record;
+    if(record)discardSaved();
+  }catch{}
+  return null;
+}
+async function archiveCrypto(code,salt){
+  const key=await crypto.subtle.importKey('raw',textBytes(code),'HKDF',false,['deriveKey']);
+  return crypto.subtle.deriveKey({name:'HKDF',hash:'SHA-256',salt,info:textBytes('Diamond Studio / tab recovery / 4')},
+    key,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+}
+async function checkpoint(){
+  if(!pass||!session?.state||!turns.length)return;
+  const revision=++saveRevision;
+  const until=JSON.parse(session.state.payload).exp;
+  if(until<=Date.now()){discardSaved();return}
+  const job=preview||recovery;
+  const waiting=job&&{turn:turns.indexOf(job.turn),reference:job.reference,started:job.started,request:job.request,picture:job.picture,submitted:job.submitted};
+  const lastOnly=images.reduce((n,p)=>n+p.data.length,0)>1800000;
+  const transcript=turns.map(t=>{
+    const {file,...rest}=t;
+    if(lastOnly&&t.picture!=null){
+      if(t.picture!==images.length-1)return {issue:'Earlier preview omitted from this saved chat.'};
+      rest.picture=0;
+    }
+    if(file)rest.wasAttached=true;
+    return rest;
+  });
+  const content=JSON.stringify({session,turns:transcript,waiting,images:lastOnly?images.slice(-1):images,
+    allowed,remainingImages,pace,reviewed,stale,turnNumber,checks:[...checks],draft:queued?.message||''});
+  try{
+    const nonce=crypto.getRandomValues(new Uint8Array(12)),salt=crypto.getRandomValues(new Uint8Array(16));
+    const key=await archiveCrypto(pass,salt);
+    const encrypted=await crypto.subtle.encrypt({name:'AES-GCM',iv:nonce,additionalData:textBytes(String(until))},key,textBytes(content));
+    if(revision!==saveRevision||!pass)return;
+    sessionStorage.setItem(archiveKey,JSON.stringify({until,salt:b64buf(salt),iv:b64buf(nonce),box:b64buf(new Uint8Array(encrypted))}));
+    clearTimeout(saveTimer);
+    saveTimer=setTimeout(discardSaved,Math.max(1,until-Date.now()));
+  }catch{
+    if(revision===saveRevision&&!saveNote){
+      saveNote=true;toast('Keep this tab open. This browser couldn’t save a recovery copy.');
+    }
+  }
+}
+async function readSaved(code){
+  try{
+    const r=savedChat();if(!r)return;
+    const key=await archiveCrypto(code,buf64(r.salt));
+    const raw=await crypto.subtle.decrypt({name:'AES-GCM',iv:buf64(r.iv),additionalData:textBytes(String(r.until))},key,buf64(r.box));
+    const saved=JSON.parse(new TextDecoder().decode(raw)),state=JSON.parse(saved.session.state.payload);
+    if(state.id!==saved.session.id||state.exp!==r.until||r.until<=Date.now()||!Array.isArray(saved.turns)||!Array.isArray(saved.images))return;
+    if(saved.images.length>4||saved.images.some(p=>typeof p.data!=='string'||p.data.length>1800000||!p.data.startsWith('/9j/')||/[^A-Za-z0-9+/=]/.test(p.data)))return;
+    if(saved.turns.some(t=>t.file||t.number!=null&&!Number.isSafeInteger(t.number)||t.picture!=null&&!saved.images[t.picture]))return;
+    return saved;
+  }catch{}
+}
+function restoreChat(saved,opened){
+  const draft=el('message').value;
+  session=saved.session;turns=saved.turns;images=saved.images;
+  spec=JSON.parse(session.state.payload).spec;
+  reviewed=!!saved.reviewed;stale=!!saved.stale;checks=new Set(saved.checks||[]);
+  turnNumber=saved.turnNumber;pace=saved.pace===120000?120000:0;
+  allowed=Math.min(saved.allowed,opened.turns);remainingImages=Math.min(saved.remainingImages,opened.images);
+  el('message').value=draft||saved.draft||'';
+  el('resume-note').hidden=true;refresh();autosize();
+  if(saved.waiting){
+    const info=saved.waiting;
+    const t=turns[info.turn];
+    if(t){
+      recovery={...info,turn:t};
+      if(info.submitted){retryPreview(true);return}
+      t.issue='The preview hadn’t started. You can start it here.';
+      refresh();
+    }
+  }
+  checkpoint();notify('Conversation restored. No messages resent.');
+}
+function showSaved(){
+  if(!savedChat())return;
+  el('resume-note').hidden=false;
+  el('resume-note').innerHTML='<div><strong>Continue your design?</strong><small>Use your invitation to reopen this chat.</small></div>'+
+    action('resume','Resume','inline')+action('discard','Delete','inline');
 }
 function announceError(s){
   alertText=s;el('alert').textContent=s;el('alert').hidden=!s;
@@ -81,11 +197,12 @@ function closeDialog(){
   d.replaceChildren();
   if(lastFocus?.isConnected)lastFocus.focus({preventScroll:true});
 }
-function accessDialog(){
-  showDialog('<div class="eyebrow">'+icon('lock')+' Private demo</div><h2 id="modal-title">Enter your invitation</h2>'+
+function accessDialog(resume=false){
+  restoreMode=resume;
+  showDialog('<div class="eyebrow">'+icon('lock')+' Private demo</div><h2 id="modal-title">'+(resume?'Resume your design':'Enter your invitation')+'</h2>'+
     '<p>Use the code from your host. OpenAI processes your messages and any attached picture. Use fictional details and jewelry-only images you can share.</p>'+
     '<form id="access" autocomplete="off"><label for="code">Invite code</label><input type="password" id="code" maxlength="34" spellcheck="false" autocomplete="off" autocapitalize="characters" required aria-describedby="code-status" placeholder="Enter the 24-character code">'+
-    '<p id="code-status" role="alert">Never enter an API key here.</p><button id="unlock" class="primary" type="submit">Start designing '+icon('next')+'</button></form>','invite');
+    '<p id="code-status" role="alert">Never enter an API key here.</p><button id="unlock" class="primary" type="submit">'+(resume?'Resume chat':'Start designing')+' '+icon('next')+'</button></form>','invite');
   el('code').focus();
 }
 
@@ -96,7 +213,7 @@ function about(){
     '<label><input name="pace" type="radio" value="0" '+(pace?'':'checked')+'><span>As soon as it’s ready<small>Allow time for AI generation.</small></span></label>'+
     '<label><input name="pace" type="radio" value="120000" '+(pace?'checked':'')+'><span>About two minutes<small>Schedule the reveal in this tab. You can show a finished image sooner.</small></span></label></fieldset>'+
     '<p>OpenAI processes messages and any reference image. A reference helps Lia describe the design. Please use fictional details and jewelry-only images you have permission to share.</p>'+
-    '<p>Each chat lasts up to an hour, with up to seven messages and four previews while your invite has capacity. Requests already started may count even if you cancel. Refreshing clears the tab and stops pending previews.</p>'+
+    '<p>Each chat lasts up to an hour, with up to seven messages and four previews while your invite has capacity. Requests already started may count even if you cancel. An encrypted recovery copy in this tab lets you resume with the same invitation for up to an hour. Start over to erase it. Reference photos aren’t saved. A protected image job is available for 15 minutes.</p>'+
     '<p>AI images are concepts. A jeweler needs to check construction, stones, timing and price. Nothing here places an order or sends a real message.</p>'+
     action('close','Back to the studio','primary'));
 }
@@ -164,6 +281,9 @@ function timeLeft(){
 function previewStatus(){
   if(!preview)return '';
   if(preview.phase==='ready')return 'Preview ready · showing in '+timeLeft();
+  if(preview.phase==='waiting')return 'Waiting a moment between previews…';
+  if(preview.phase==='checking')return 'Checking your preview…';
+  if(preview.phase==='receiving')return 'Loading your picture…';
   if(preview.phase==='building')return pace&&timeLeft()!=='0:00'?'Creating preview · scheduled in '+timeLeft():'Creating your preview…';
   return 'Preparing your preview…';
 }
@@ -179,11 +299,12 @@ function previewMarkup(){
 function turnMarkup(t){
   return '<div class="turn">'+
     (t.file?'<button class="shared" type="button" data-value="'+t.number+'" data-action="sent-reference" aria-label="View jewelry reference"><img src="'+imageSrc({data:t.file})+'" alt="Shared jewelry sketch or photo"><span>Reference</span></button>':'')+
+    (!t.file&&t.wasAttached?'<div class="bubble mine">Reference shared earlier</div>':'')+
     (t.message?'<div class="bubble mine" dir="auto">'+html(t.message)+'</div>':'')+
     (t.answer?'<div class="bubble" dir="auto">'+html(t.answer)+'</div>':'')+
     (t.cue?'<div class="bubble preview-cue">'+html(t.cue)+'</div>':'')+
     (t.picture!=null?card(images[t.picture],t.picture):'')+
-    (t.issue?'<div class="issue">'+html(t.issue)+'</div>':'')+'</div>';
+    (t.issue?'<div class="issue">'+html(t.issue)+(recovery?.turn===t?action('recover',recovery.submitted?'Check preview':'Start preview','secondary retry'):'')+'</div>':'')+'</div>';
 }
 function thread(scroll=true){
   const stage=el('thread');
@@ -262,8 +383,9 @@ function updateBalance(data){
   if(Number.isInteger(data.turns))allowed=Math.max(0,Math.min(7,data.turns));
   if(Number.isInteger(data.images))remainingImages=Math.max(0,Math.min(4,data.images));
 }
+let recovery=null;
 function clearJob(job){
-  clearInterval(job.clock);clearTimeout(job.cue);clearTimeout(job.start);
+  clearInterval(job.clock);clearTimeout(job.cue);clearTimeout(job.start);job.wake?.();
   if(job===preview)preview=null;
 }
 function restoreInput(m){
@@ -280,10 +402,9 @@ function revealPreview(){
   session.state=j.result.state;
   updateBalance(j.result);
   const picture=images.push({...j.picture,data:j.result.image})-1;
-  stale=false;
-  turns.push({picture});
+  stale=false;turns.push({picture});
   notify('Your new preview is ready.');
-  refresh();
+  refresh();checkpoint();
   if(briefOpen)toast('Your preview is ready');
 }
 function stepClock(){
@@ -294,46 +415,121 @@ function stepClock(){
 function cancelPreview(){
   const job=preview;
   if(!job)return;
-  const sent=job.phase!=='intro';
-  clearJob(job);
-  job.controller.abort();
-  job.turn.issue=sent?'Preview canceled. The request may still count toward your allowance.':'Preview canceled before generation.';
+  const sent=job.submitted;
+  clearJob(job);job.controller.abort();
+  job.turn.issue=sent?'Preview paused. A request already started may count. Check it again within 15 minutes.':'Preview canceled before generation.';
+  if(sent)recovery=job;
   if(queued){const saved=queued;queued=null;restoreInput(saved)}
-  refresh();notify(job.turn.issue);
+  refresh();checkpoint();notify(job.turn.issue);
+}
+function pausePoll(job,ms){
+  return new Promise(resolve=>{
+    const finish=()=>{clearTimeout(timer);job.wake=null;resolve()};
+    const timer=setTimeout(finish,ms);job.wake=finish;
+  });
+}
+async function fetchPreview(job,checkOnly){
+  const t=job.turn;
+  const previous=job.reference?current()?.data:'';
+  const data={id:session.id,state:session.state,request:job.request};
+  let command=checkOnly?'status':'preview',attempts=0,round=0,waitedForRate=false;
+  const deadline=Date.now()+147000;
+  const phase=name=>{
+    if(preview!==job||job.phase===name)return;
+    job.phase=name;stepClock();notify(previewStatus());
+  };
+  try{
+    if(previous===undefined)throw Error('state');
+    if(!job.submitted){
+      job.submitted=true;
+      await checkpoint();
+      if(preview!==job)return;
+    }
+    while(preview===job){
+      if(Date.now()>=deadline)throw Error('delivery');
+      try{
+        const status=await request(command,command==='preview'?{...data,image:previous}:data,pass,job.controller);
+        if(preview!==job)return;
+        if(status.model!=='gpt-image-2.6-flare')throw Error('answer');
+        updateBalance(status);controls();
+        if(status.phase==='absent'){
+          if(checkOnly&&job.restored)throw Error('absent');
+          command='preview';await pausePoll(job,600);continue;
+        }
+        command='status';
+        if(status.phase==='failed'){
+          job.terminal=true;
+          throw Error(Object.hasOwn(notices,status.problem)?status.problem:'image');
+        }
+        if(status.phase==='ready'){
+          phase('receiving');
+          const image=await request('result',data,pass,job.controller);
+          if(preview!==job)return;
+          if(typeof image!=='string'||image.length>1800000||!image.startsWith('/9j/'))throw Error('delivery');
+          const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',textBytes(image))),x=>x.toString(16).padStart(2,'0')).join('');
+          if(preview!==job)return;
+          if(hash!==JSON.parse(status.state.payload).image)throw Error('delivery');
+          job.result={...status,image};job.phase='ready';recovery=null;
+          if(queued||Date.now()>=job.started+pace)revealPreview();
+          else{refresh();checkpoint();notify('Your preview is ready. It will appear at the scheduled time.')}
+          break;
+        }
+        if(!['waiting','working'].includes(status.phase))throw Error('answer');
+        phase('building');attempts=0;
+        await pausePoll(job,round++<3?950:2300);
+      }catch(e){
+        if(preview!==job)return;
+        if(!job.terminal&&command==='preview'&&e.message==='rate'&&!waitedForRate){
+          waitedForRate=true;phase('waiting');await pausePoll(job,4700);command='status';continue;
+        }
+        if(job.terminal||!['network','delivery','not_ready','unavailable'].includes(e.message)||++attempts>3)throw e;
+        phase('checking');command='status';
+        await pausePoll(job,900*Math.pow(2,attempts-1));
+      }
+    }
+  }catch(err){
+    if(preview!==job)return;
+    clearJob(job);
+    if(!job.terminal&&['network','unavailable','delivery','busy','rate','not_ready','absent'].includes(err.message)){
+      recovery=job;
+      if(err.message==='absent')job.submitted=false;
+      t.issue=err.message==='absent'?'This preview hasn’t started yet.':err.message==='rate'||err.message==='busy'?notices[err.message]:
+        'The preview hasn’t come through yet. Check again without using another preview.';
+    }else{
+      t.issue='Preview unavailable. '+(notices[err.message]||notices.image)+' Your written brief is still here.';
+      if(err.message==='thread_limit'||err.message==='demo_limit')remainingImages=0;
+    }
+    if(queued){const saved=queued;queued=null;restoreInput(saved)}
+    refresh();checkpoint();notify(t.issue);return;
+  }
+  if(queued&&!preview){
+    const next=queued;queued=null;restoreInput(next);
+    if(allowed)send();
+  }
+}
+function retryPreview(restored=false){
+  if(!recovery||working||preview||!session)return;
+  const j=recovery;recovery=null;
+  const job={request:j.request,reference:j.reference,turn:j.turn,picture:j.picture,started:j.started,
+    phase:'checking',submitted:j.submitted,restored,controller:newRequests()};
+  delete job.turn.issue;
+  preview=job;job.clock=setInterval(stepClock,1000);refresh();
+  fetchPreview(job,!!j.submitted);
 }
 function startPreview(t,turn){
-  const job={turn:t,started:Date.now(),phase:'intro',controller:newRequests(),
+  const job={turn:t,started:Date.now(),phase:'intro',controller:newRequests(),submitted:false,
+    request:crypto.randomUUID(),reference:turn.reference,
     picture:{title:latestName(),desc:[spec?.piece,spec?.metal,spec?.construction].filter(Boolean).join(' · ')||'Custom jewelry concept',message:t.message}};
   preview=job;
   job.cue=setTimeout(()=>{
     if(preview!==job)return;
     t.cue=turn.reference?'Let me show you how that change looks.':'Let me put together a visual of what we’ve discussed.';
-    notify(t.cue);thread();
+    notify(t.cue);thread();checkpoint();
   },780);
   job.clock=setInterval(stepClock,1000);
-  job.start=setTimeout(async()=>{
+  job.start=setTimeout(()=>{
     if(preview!==job)return;
-    const previous=turn.reference?current()?.data:'';
-    job.phase='building';remainingImages=Math.max(0,remainingImages-1);refresh();
-    try{
-      if(previous===undefined)throw Error('state');
-      const result=await request('render',{id:session.id,state:session.state,request:crypto.randomUUID(),image:previous},pass,job.controller);
-      if(preview!==job)return;
-      if(result.model!=='gpt-image-2.6-flare'||typeof result.image!=='string'||result.image.length>1800000||!/^\/9j\/[A-Za-z0-9+/]+=*$/.test(result.image))throw Error('image');
-      job.result=result;job.phase='ready';
-      if(queued||Date.now()>=job.started+pace)revealPreview();
-      else{refresh();notify('Your preview is ready. It will appear at the scheduled time.')}
-    }catch(err){
-      if(preview!==job)return;
-      clearJob(job);t.issue='Preview unavailable. '+(notices[err.message]||notices.image)+' Your written brief is still here.';
-      if(err.message==='thread_limit'||err.message==='demo_limit')remainingImages=0;
-      if(queued){const saved=queued;queued=null;restoreInput(saved)}
-      refresh();notify(t.issue);
-    }
-    if(queued&&!preview){
-      const next=queued;queued=null;restoreInput(next);
-      if(allowed)send();
-    }
+    job.phase='building';refresh();fetchPreview(job,false);
   },1550);
 }
 async function send(){
@@ -343,11 +539,11 @@ async function send(){
   if(/\b(?:sk-|ghp_|xox[bap]-)[a-zA-Z0-9_-]{9,}|[\w.+-]+@[\w-]+\.[a-z]{2,}|(?:\d[ ().-]*){9,}|\b(?:https?|data):|www\./iu.test(message)||pass&&message.replace(/[\s-]/g,'').toUpperCase().includes(pass)){
     announceError(notices.private);return;
   }
-  if(!pass){accessDialog();return}
+  if(!pass){accessDialog(!!savedChat());return}
   announceError('');
   if(preview?.phase==='ready')revealPreview();
   if(preview){
-    queued={message,file};box.value='';removePicture();autosize();thread();
+    queued={message,file};box.value='';removePicture();autosize();thread();checkpoint();
     notify('Your next message will send after the preview finishes.');return;
   }
   const number=++turnNumber,handle=newRequests();
@@ -365,7 +561,7 @@ async function send(){
     const turn=await request('turn',{id:session.id,state:session.state,request:crypto.randomUUID(),message,...(file?{attachment:file}:{})},pass,handle);
     if(activeRequest!==handle)return;
     if(typeof turn.reply!=='string'||turn.model!=='gpt-6.3-astra')throw Error('answer');
-    session.state=turn.state;t.answer=turn.reply;updateBalance(turn);
+    session.state=turn.state;t.answer=turn.reply;updateBalance(turn);recovery=null;
     if(turn.spec){spec=turn.spec;if(turn.action!=='decline'){reviewed=false;checks.clear()}}
     notify(t.answer);
     if(turn.render){
@@ -373,6 +569,7 @@ async function send(){
       if(remainingImages<=0)t.issue='The preview allowance is used. Your written design is in the brief.';
       else startPreview(t,turn);
     }
+    checkpoint();
   }catch(err){
     if(activeRequest!==handle)return;
     turns.pop();
@@ -389,7 +586,7 @@ async function send(){
   }
 }
 
-const fields=[['piece','Piece'],['metal','Metal'],['stones','Stones'],['construction','Construction'],['finish','Finish'],['fit','Size & fit'],['personalization','Personal details'],['budget','Budget'],['timing','Timing']];
+const fields=[['piece','Piece'],['metal','Metal'],['stones','Stones'],['construction','Construction'],['finish','Finish'],['fit','Size & fit'],['personalization','Engraving & accents'],['budget','Budget'],['timing','Timing']];
 function tasks(){
   const basic=[];
   if(!spec.fit)basic.push('Confirm dimensions, fit and how the piece will be worn.');
@@ -464,12 +661,13 @@ function stopActivity(){
   queued=null;working=false;reading=false;
 }
 function reset(){
+  discardSaved();recovery=null;el('resume-note').hidden=true;restoreMode=false;
   stopActivity();
   closeDialog();turns=[];images=[];spec=null;checks.clear();session=null;pending='';reviewed=false;stale=false;allowed=7;remainingImages=4;
   el('message').value='';el('toast').hidden=true;announceError('');removePicture();switchView(false);refresh();notify('New conversation');
 }
 function requestReset(){
-  if(!turns.length&&!attached&&!reading&&!el('message').value){reset();return}
+  if(!savedChat()&&!turns.length&&!attached&&!reading&&!el('message').value){reset();return}
   showDialog('<div class="eyebrow">Private demo</div><h2 id="modal-title">Start over?</h2><p>This clears the messages, pictures and brief from this tab. Save anything important first.'+
     (working||preview?' It also cancels the pending response. A request already in progress may still count.':' Your invitation’s total allowance stays the same.')+'</p>'+
     action('clear','Start fresh','primary')+action('close','Keep this conversation','secondary'));
@@ -490,8 +688,11 @@ document.addEventListener('click',e=>{
     case 'view-ref':showReference(attached);break;
     case 'sent-reference':showReference(turns.find(t=>t.number===Number(v))?.file);break;
     case 'stop':cancelPreview();break;
+    case 'recover':retryPreview();break;
+    case 'resume':accessDialog(true);break;
+    case 'discard':requestReset();break;
     case 'reveal':revealPreview();break;
-    case 'unqueue':{const old=queued;queued=null;restoreInput(old);thread();el('message').focus();break}
+    case 'unqueue':{const old=queued;queued=null;restoreInput(old);thread();checkpoint();el('message').focus();break}
     case 'example':compare(true);break;
     case 'showExample':inspect(original,'Oval solitaire',prompt);break;
     case 'compare':compare(false,v?Number(v):images.length-1);break;
@@ -499,7 +700,7 @@ document.addEventListener('click',e=>{
       const pic=v?images[Number(v)]:current();if(pic)inspect(imageSrc(pic),pic.title,pic.desc,true);break;
     }
     case 'review':
-      if(spec&&!working&&!preview){reviewed=true;renderBrief();window.scrollTo({top:0,behavior:'instant'});toast('Handoff simulated. Nothing sent.')}break;
+      if(spec&&!working&&!preview){reviewed=true;checkpoint();renderBrief();window.scrollTo({top:0,behavior:'instant'});toast('Handoff simulated. Nothing sent.')}break;
     case 'save':saveBrief();break;
     case 'copy':copyBrief();break;
   }
@@ -507,12 +708,12 @@ document.addEventListener('click',e=>{
 document.addEventListener('change',e=>{
   if(e.target.matches('input[name="pace"]')){
     pace=e.target.value==='120000'?120000:0;
-    if(preview){stepClock();refresh()}
+    if(preview){stepClock();refresh()}checkpoint();
     return;
   }
   if(!e.target.matches('[data-task]'))return;
   const i=+e.target.dataset.task;checks[e.target.checked?'add':'delete'](i);
-  el('count').textContent=(tasks().length-checks.size)+' open';
+  el('count').textContent=(tasks().length-checks.size)+' open';checkpoint();
 });
 document.addEventListener('submit',async e=>{
   e.preventDefault();
@@ -527,13 +728,18 @@ document.addEventListener('submit',async e=>{
     const opened=await request('connect',{},code,handle);
     if(!submit.isConnected||signIn!==handle)return;
     if(opened.model!=='gpt-6.3-astra'||opened.artist!=='gpt-image-2.6-flare')throw Error('answer');
-    if(!opened.turns)throw Error('demo_limit');
+    const saved=restoreMode?await readSaved(code):null;
+    if(!submit.isConnected||signIn!==handle)return;
+    if(restoreMode&&!saved)throw Error('saved');
+    if(!opened.turns&&!saved)throw Error('demo_limit');
     session=opened;pass=code;updateBalance(opened);
-    signIn=null;working=false;closeDialog();send();
+    signIn=null;working=false;closeDialog();
+    if(saved){restoreMode=false;restoreChat(saved,opened);return}
+    send();
   }catch(err){
     if(!submit.isConnected||signIn!==handle)return;
     signIn=null;working=false;status.textContent=notices[err.message]||notices.network;input.focus();
-    submit.disabled=false;submit.textContent='Start designing';controls();
+    submit.disabled=false;submit.textContent=restoreMode?'Resume chat':'Start designing';controls();
   }
 });
 el('message').addEventListener('input',()=>{if(alertText)announceError('');autosize()});
@@ -549,7 +755,8 @@ el('modal').addEventListener('click',e=>{
 window.addEventListener('beforeunload',e=>{
   if(preview||activeRequest||queued){e.preventDefault();e.returnValue=true}
 });
-window.addEventListener('pagehide',()=>{stopActivity();pass='';session=null;attached='';turns=[];images=[];spec=null});
+window.addEventListener('pagehide',()=>{stopActivity();pass='';session=null;attached='';turns=[];images=[];spec=null;recovery=null});
 window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()});
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)stepClock()});
-thread(false);board();controls();
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){stepClock();preview?.wake?.()}});
+window.addEventListener('online',()=>preview?.wake?.());
+thread(false);board();controls();showSaved();
