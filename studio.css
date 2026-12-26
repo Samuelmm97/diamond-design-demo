@@ -423,3 +423,23 @@ dialog .primary,dialog .secondary{width:100%;margin-top:16px}
 #resume-note div{margin-right:auto}#resume-note .inline{font-size:.87rem}
 #resume-note [data-action="discard"]{color:#80502e}
 @media(max-width:420px){#resume-note{padding:9px 11px;gap:9px}#resume-note strong{font-size:.83rem}#resume-note small{font-size:.73rem}}
+/* Preserve the full outline of the customer's original, including tall pieces. */
+.photo-pair figure{min-width:0}
+.compare-zoom{display:block;position:relative;width:100%;border-radius:16px}
+.compare-zoom img{display:block}
+.compare-zoom span{position:absolute;right:9px;top:9px;display:grid;place-items:center;width:32px;height:32px;color:var(--pine);background:#ffffffed;border-radius:50%}
+.compare-zoom svg{width:15px;height:15px}
+@media(max-width:480px){
+ .compare-zoom span{width:25px;height:25px;top:6px;right:6px}
+ .compare-zoom svg{width:12px;height:12px}
+}
+.photo-pair img,.ref-summary img,#attachment-tray img,.view-photo img{object-fit:contain;background:#f7f6f2}
+.photo-pair figcaption{overflow-wrap:anywhere}
+.comparison-links{margin-top:16px;display:flex;flex-wrap:wrap;gap:8px 22px;align-items:center}
+.comparison-links .primary{margin-top:0;flex:1;min-width:min(175px,100%)}
+.brief-compare{margin:6px 0 0}
+@media(max-width:480px){
+ .photo-actions .inline{font-size:.84rem;gap:6px}
+ .photo-actions{column-gap:9px}
+ .comparison-links .inline{width:100%;justify-content:center}
+}

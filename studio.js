@@ -1,5 +1,5 @@
 'use strict';
-// This client holds an invitation and the active thread only in memory.
+// Keep the invitation only in memory. Chat recovery is encrypted and scoped to this tab.
 // Only a small locally re-encoded jewelry reference can accompany a message.
 const api='https://diamond-design-demo.menagedsamuel.workers.dev/v1/';
 const $=s=>document.querySelector(s);
@@ -24,6 +24,7 @@ const toast=s=>{
   toastClock=setTimeout(()=>el('toast').hidden=true,3000);
 };
 const notices={
+ missing_photo:'The original photo is missing or changed. Please attach it again before we continue. No new image was requested.',
  attachment:'Please use a small, clear jewelry photo or sketch. A still JPEG, PNG or WebP works best.',
  invite:'That invitation didn’t match. Check the code your host shared.',
  rate:'Please wait a moment before trying again.',
@@ -84,7 +85,7 @@ async function request(kind,data,access=pass,abort=newRequests()){
   finally{clearTimeout(timer);abort.signal.removeEventListener('abort',stop)}
 }
 
-// A per-tab encrypted recovery copy. Neither the invitation nor a buyer's photo is written to storage.
+// A per-tab encrypted recovery copy includes the small, metadata-free reference but never the invitation.
 const archiveKey='diamond-chat.4';
 const textBytes=value=>new TextEncoder().encode(value);
 const b64buf=bytes=>{let text='';for(let i=0;i<bytes.length;i+=16384)text+=String.fromCharCode(...bytes.subarray(i,i+16384));return btoa(text)};
@@ -115,16 +116,25 @@ async function checkpoint(){
   const job=preview||recovery;
   const waiting=job&&{turn:turns.indexOf(job.turn),reference:job.reference,started:job.started,request:job.request,picture:job.picture,submitted:job.submitted};
   const lastOnly=images.reduce((n,p)=>n+p.data.length,0)>1800000;
+  const kept=lastOnly?images.slice(-1):images;
+  let room=2130000-kept.reduce((n,p)=>n+p.data.length,0);
+  const included=new Set();
+  // Newest first. The active reference always fits alongside the newest image.
+  for(const t of turns.slice().reverse()){
+    if(!t.file||t.unsent||!t.photoHash||t.file.length>room)continue;
+    included.add(t);room-=t.file.length;
+  }
   const transcript=turns.map(t=>{
     const {file,...rest}=t;
     if(lastOnly&&t.picture!=null){
-      if(t.picture!==images.length-1)return {issue:'Earlier preview omitted from this saved chat.'};
-      rest.picture=0;
+      if(t.picture!==images.length-1){delete rest.picture;rest.issue='Earlier preview omitted from this saved chat.'}
+      else rest.picture=0;
     }
-    if(file)rest.wasAttached=true;
+    if(included.has(t))rest.file=file;
+    else if(file)rest.wasAttached=true;
     return rest;
   });
-  const content=JSON.stringify({session,turns:transcript,waiting,images:lastOnly?images.slice(-1):images,
+  const content=JSON.stringify({session,turns:transcript,waiting,images:kept,
     allowed,remainingImages,pace,reviewed,stale,turnNumber,checks:[...checks],draft:queued?.message||''});
   try{
     const nonce=crypto.getRandomValues(new Uint8Array(12)),salt=crypto.getRandomValues(new Uint8Array(16));
@@ -148,7 +158,10 @@ async function readSaved(code){
     const saved=JSON.parse(new TextDecoder().decode(raw)),state=JSON.parse(saved.session.state.payload);
     if(state.id!==saved.session.id||state.exp!==r.until||r.until<=Date.now()||!Array.isArray(saved.turns)||!Array.isArray(saved.images))return;
     if(saved.images.length>4||saved.images.some(p=>typeof p.data!=='string'||p.data.length>1800000||!p.data.startsWith('/9j/')||/[^A-Za-z0-9+/=]/.test(p.data)))return;
-    if(saved.turns.some(t=>t.file||t.number!=null&&!Number.isSafeInteger(t.number)||t.picture!=null&&!saved.images[t.picture]))return;
+    if(saved.turns.some(t=>t.number!=null&&!Number.isSafeInteger(t.number)||t.picture!=null&&!saved.images[t.picture]))return;
+    for(const t of saved.turns){
+      if(t.file&&(typeof t.file!=='string'||t.file.length>240000||!t.file.startsWith('/9j/')||/[^A-Za-z0-9+/=]/.test(t.file)||await sourceHash(t.file)!==t.photoHash))return;
+    }
     return saved;
   }catch{}
 }
@@ -161,6 +174,11 @@ function restoreChat(saved,opened){
   allowed=Math.min(saved.allowed,opened.turns);remainingImages=Math.min(saved.remainingImages,opened.images);
   el('message').value=draft||saved.draft||'';
   el('resume-note').hidden=true;refresh();autosize();
+  const state=chatState();
+  if((state.photo&&!latestReference())||(!state.photo&&state.history.some(h=>h.sharedJewelryReference))){
+    announceError('This saved chat needs the original photo. Reattach it to continue. You can still save your brief.');
+    if(saved.waiting&&!saved.waiting.submitted){checkpoint();return}
+  }
   if(saved.waiting){
     const info=saved.waiting;
     const t=turns[info.turn];
@@ -200,7 +218,7 @@ function closeDialog(){
 function accessDialog(resume=false){
   restoreMode=resume;
   showDialog('<div class="eyebrow">'+icon('lock')+' Private demo</div><h2 id="modal-title">'+(resume?'Resume your design':'Enter your invitation')+'</h2>'+
-    '<p>Use the code from your host. OpenAI processes your messages and any attached picture. Use fictional details and jewelry-only images you can share.</p>'+
+    '<p>Use the code from your host. OpenAI processes the chat and your photo on follow-ups and edits. An encrypted copy stays in this tab for up to an hour. Use fictional details and jewelry-only photos you can share.</p>'+
     '<form id="access" autocomplete="off"><label for="code">Invite code</label><input type="password" id="code" maxlength="34" spellcheck="false" autocomplete="off" autocapitalize="characters" required aria-describedby="code-status" placeholder="Enter the 24-character code">'+
     '<p id="code-status" role="alert">Never enter an API key here.</p><button id="unlock" class="primary" type="submit">'+(resume?'Resume chat':'Start designing')+' '+icon('next')+'</button></form>','invite');
   el('code').focus();
@@ -212,19 +230,19 @@ function about(){
     '<fieldset class="timings"><legend>Preview timing</legend>'+
     '<label><input name="pace" type="radio" value="0" '+(pace?'':'checked')+'><span>As soon as it’s ready<small>Allow time for AI generation.</small></span></label>'+
     '<label><input name="pace" type="radio" value="120000" '+(pace?'checked':'')+'><span>About two minutes<small>Schedule the reveal in this tab. You can show a finished image sooner.</small></span></label></fieldset>'+
-    '<p>OpenAI processes messages and any reference image. A reference helps Lia describe the design. Please use fictional details and jewelry-only images you have permission to share.</p>'+
-    '<p>Each chat lasts up to an hour, with up to seven messages and four previews while your invite has capacity. Requests already started may count even if you cancel. An encrypted recovery copy in this tab lets you resume with the same invitation for up to an hour. Start over to erase it. Reference photos aren’t saved. A protected image job is available for 15 minutes.</p>'+
+    '<p>OpenAI uses your latest photo directly for messages and image edits. We ask it to keep the original shape unless you request a redesign. Send another photo to replace it or start over to remove it. Use fictional details and jewelry-only images you can share.</p>'+
+    '<p>Each chat lasts up to an hour, with up to seven messages and four previews while your invite has capacity. Requests already started may count even if you cancel. An encrypted copy of the chat and reduced photo in this tab lets you resume with the same invitation. Start over to erase it. Protected image jobs expire within 15 minutes.</p>'+
     '<p>AI images are concepts. A jeweler needs to check construction, stones, timing and price. Nothing here places an order or sends a real message.</p>'+
     action('close','Back to the studio','primary'));
 }
 function showReference(data){
   if(!data)return;
-  showDialog('<div class="eyebrow">Your reference</div><h2 id="modal-title">Design inspiration</h2><img class="single" src="'+imageSrc({data})+'" alt="Your jewelry reference"><p>Lia uses the visible details as inspiration. A jeweler would need to verify the materials and measurements.</p>','zoom');
+  showDialog('<div class="eyebrow">Your reference</div><h2 id="modal-title">Jewelry reference</h2><img class="single" src="'+imageSrc({data})+'" alt="Your jewelry reference"><p>Lia edits from the photo. Tell her what to change or ask for a fresh design inspired by it. A jeweler must verify materials and measurements.</p>','zoom');
 }
 function referenceTray(){
   const slot=el('attachment-tray');
   slot.hidden=!attached&&!reading;
-  slot.innerHTML=reading?'<span>Preparing your picture…</span>':attached?'<button type="button" data-action="view-ref" aria-label="View attached reference"><img src="'+imageSrc({data:attached})+'" alt=""></button><span>Reference ready<small>Jewelry only. Sent to OpenAI with your message.</small></span>'+action('remove-ref',icon('close')+'<span class="sr">Remove reference</span>','remove-ref'):'';
+  slot.innerHTML=reading?'<span>Preparing your picture…</span>':attached?'<button type="button" data-action="view-ref" aria-label="View attached reference"><img src="'+imageSrc({data:attached})+'" alt=""></button><span>Reference ready<small>OpenAI uses this photo for chat and edits.</small></span>'+action('remove-ref',icon('close')+'<span class="sr">Remove reference</span>','remove-ref'):'';
   controls();
 }
 async function readPicture(file){
@@ -252,6 +270,38 @@ function inspect(src,name,note,save=false){
   showDialog('<div class="eyebrow">AI concept image</div><h2 id="modal-title">'+html(name)+'</h2><img class="single" src="'+src+'" alt="'+html(note)+'">'+
     '<p>'+html(note)+'</p>'+(save?'<a class="primary" download="jewelry-concept.jpg" href="'+src+'">'+icon('save')+' Save image</a>':''),'zoom');
 }
+const sourceHash=async data=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',textBytes(data))),x=>x.toString(16).padStart(2,'0')).join('');
+const chatState=()=>session?.state?JSON.parse(session.state.payload):{};
+const referenceFor=pic=>pic?.photoHash?turns.findLast(t=>t.file&&t.photoHash===pic.photoHash&&!t.unsent):null;
+const latestReference=()=>referenceFor({photoHash:chatState().photo});
+const referenceMode=()=>chatState().photoMode==='inspiration'?'Redesign inspired by the photo':'Keep the shape and setting unless changed';
+function referenceAction(pic,i,short=false){
+  if(referenceFor(pic))return action('compare-photo',icon('compare')+(short?' Photo vs AI':' Compare to photo'),'inline',i);
+  return i>0?action('compare',icon('compare')+' Compare','inline',i):'';
+}
+function comparePhoto(index){
+  const pic=images[index],ref=referenceFor(pic);
+  if(!ref)return;
+  const redesign=pic.photoMode==='inspiration';
+  const note=redesign?'An intentional redesign inspired by your photo.':'Look at the outline, openings, setting and stones. Check any differences with your jeweler.';
+  const figure=(src,title,alt,source=false)=>'<figure><button type="button" class="compare-zoom" data-action="'+(source?'inspect-original':'inspect-edit')+'" data-value="'+index+'" aria-label="Enlarge '+html(title)+'"><img src="'+src+'" alt="'+html(alt)+'"><span>'+icon('expand')+'</span></button><figcaption>'+html(title)+'</figcaption></figure>';
+  showDialog('<div class="eyebrow">Your photo &amp; AI concept '+String(index+1).padStart(2,'0')+'</div><h2 id="modal-title">'+(redesign?'Compare the redesign':'Compare the details')+'</h2>'+
+    '<div class="pair photo-pair">'+figure(imageSrc({data:ref.file}),'Your reference','Original jewelry reference',true)+
+    figure(imageSrc(pic),redesign?'AI redesign':pic.metal?pic.metal+' · AI':'AI concept',pic.desc)+'</div>'+
+    '<p>'+html(note)+'</p><div class="comparison-links">'+(index>0?action('compare',icon('compare')+' Compare AI versions','inline',index):'')+
+    action('close','Back to design','primary')+'</div>','comparison');
+}
+function inspectPair(index,original){
+  const pic=images[index],ref=referenceFor(pic);
+  if(!ref)return;
+  const tag=original?'Your reference':pic.photoMode==='inspiration'?'AI redesign':'AI concept';
+  const title=original?'Original photo':pic.title;
+  const image=original?imageSrc({data:ref.file}):imageSrc(pic);
+  showDialog('<div class="eyebrow">'+tag+'</div><h2 id="modal-title">'+html(title)+'</h2>'+
+    '<img class="single" src="'+image+'" alt="'+html(original?'Original jewelry reference':pic.desc)+'">'+
+    '<div class="comparison-links">'+action('compare-photo',icon('compare')+' Side by side','inline',index)+
+    action(original?'inspect-edit':'inspect-original',original?'Show AI concept':'Show original','primary',index)+'</div>','zoom');
+}
 function compare(ex=false,index=images.length-1){
   const pair=ex?[original,pave]:[imageSrc(images[index-1]),imageSrc(images[index])];
   if(!pair[0]||!pair[1])return;
@@ -270,8 +320,8 @@ function intro(){
 }
 function card(pic,i){
   return '<aside class="photo-message"><button type="button" data-action="zoom" data-value="'+i+'" class="view-photo" aria-label="Open concept '+(i+1)+'"><img src="'+imageSrc(pic)+'" alt="'+html(pic.desc)+'"><span>'+icon('expand')+'</span></button>'+
-    '<div class="photo-body"><div class="eyebrow">AI concept '+String(i+1).padStart(2,'0')+'</div><h3>'+html(pic.title)+'</h3>'+
-    '<div class="photo-actions">'+(i>0?action('compare',icon('compare')+' Compare','inline',i):'')+action('brief','View brief '+icon('next'),'inline')+'</div></div></aside>';
+    '<div class="photo-body"><div class="eyebrow">'+(pic.photoMode==='inspiration'?'AI redesign ':'AI concept ')+String(i+1).padStart(2,'0')+'</div><h3>'+html(pic.title)+'</h3>'+
+    '<div class="photo-actions">'+referenceAction(pic,i)+action('brief','View brief '+icon('next'),'inline')+'</div></div></aside>';
 }
 
 function timeLeft(){
@@ -316,10 +366,9 @@ function thread(scroll=true){
     end();requestAnimationFrame(end);
   }
 }
-const latestReference=()=>turns.findLast(t=>t.file&&!t.unsent);
 function board(){
   const p=current(),empty=!p;
-  const label=p?(stale?'Previous AI preview':'AI concept '+String(images.length).padStart(2,'0')):'Example · AI concept';
+  const label=p?(stale?'Previous AI preview':(p.photoMode==='inspiration'?'AI redesign ':'AI concept ')+String(images.length).padStart(2,'0')):'Example · AI concept';
   const example=empty&&!turns.length;
   const gallery=el('board');
   const source=latestReference();
@@ -341,7 +390,7 @@ function board(){
     const details=p?'<div class="eyebrow">Your design</div><h2>'+html(p.title)+'</h2><p>'+html(p.desc)+'</p>':
       '<div class="eyebrow">A classic setting</div><h2>Oval solitaire</h2><p>Four fine prongs frame an oval lab diamond on a slim, polished yellow gold band.</p>';
     gallery.innerHTML=graphic+'<div class="art-desc">'+details+(stale&&p&&!preview?'<div class="caution">Earlier illustration. Your latest changes are in the brief.</div>':'')+
-      '<div class="art-actions">'+(p?(images.length>1?action('compare',icon('compare')+' Compare','inline'):'')+action('brief','Jeweler brief '+icon('next'),'primary'):action('example',icon('compare')+' Compare plain and pavé bands','secondary'))+'</div></div>';
+      '<div class="art-actions">'+(p?referenceAction(p,images.length-1,true)+action('brief','Jeweler brief '+icon('next'),'primary'):action('example',icon('compare')+' Compare plain and pavé bands','secondary'))+'</div></div>';
   }
   const t=el('thumb');
   t.hidden=empty;
@@ -363,7 +412,7 @@ function controls(){
   const input=el('message');
   el('send').disabled=(!input.value.trim()&&!attached)||working||reading||!!queued||allowed===0;
   el('attach-photo').disabled=working||reading||!!queued||allowed===0;
-  input.placeholder=allowed===0?'Message limit reached':queued?'Message queued':attached?'What do you like about it?':turns.length?'Message Lia…':'Describe your idea…';
+  input.placeholder=allowed===0?'Message limit reached':queued?'Message queued':attached?'What would you change?':turns.length?'Message Lia…':'Describe your idea…';
   input.readOnly=allowed===0||!!queued;
   el('disclosure').textContent=session?allowed+' message'+(allowed===1?'':'s')+' left · '+remainingImages+' preview'+(remainingImages===1?'':'s')+' left · Private demo':'Sent to OpenAI · Use fictional details only';
 }
@@ -430,7 +479,8 @@ function pausePoll(job,ms){
 }
 async function fetchPreview(job,checkOnly){
   const t=job.turn;
-  const previous=job.reference?current()?.data:'';
+  const reference=job.picture.photoHash||chatState().photo;
+  const previous=reference?referenceFor({photoHash:reference})?.file:job.reference?current()?.data:'';
   const data={id:session.id,state:session.state,request:job.request};
   let command=checkOnly?'status':'preview',attempts=0,round=0,waitedForRate=false;
   const deadline=Date.now()+147000;
@@ -439,7 +489,7 @@ async function fetchPreview(job,checkOnly){
     job.phase=name;stepClock();notify(previewStatus());
   };
   try{
-    if(previous===undefined)throw Error('state');
+    if(previous===undefined&&!checkOnly)throw Error(reference?'missing_photo':'state');
     if(!job.submitted){
       job.submitted=true;
       await checkpoint();
@@ -448,6 +498,7 @@ async function fetchPreview(job,checkOnly){
     while(preview===job){
       if(Date.now()>=deadline)throw Error('delivery');
       try{
+        if(command==='preview'&&previous===undefined)throw Error(reference?'missing_photo':'state');
         const status=await request(command,command==='preview'?{...data,image:previous}:data,pass,job.controller);
         if(preview!==job)return;
         if(status.model!=='gpt-image-2.6-flare')throw Error('answer');
@@ -466,7 +517,7 @@ async function fetchPreview(job,checkOnly){
           const image=await request('result',data,pass,job.controller);
           if(preview!==job)return;
           if(typeof image!=='string'||image.length>1800000||!image.startsWith('/9j/'))throw Error('delivery');
-          const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',textBytes(image))),x=>x.toString(16).padStart(2,'0')).join('');
+          const hash=await sourceHash(image);
           if(preview!==job)return;
           if(hash!==JSON.parse(status.state.payload).image)throw Error('delivery');
           job.result={...status,image};job.phase='ready';recovery=null;
@@ -519,7 +570,7 @@ function retryPreview(restored=false){
 function startPreview(t,turn){
   const job={turn:t,started:Date.now(),phase:'intro',controller:newRequests(),submitted:false,
     request:crypto.randomUUID(),reference:turn.reference,
-    picture:{title:latestName(),desc:[spec?.piece,spec?.metal,spec?.construction].filter(Boolean).join(' · ')||'Custom jewelry concept',message:t.message}};
+    picture:{photoHash:chatState().photo||'',photoMode:turn.photoMode||'',metal:spec?.metal||'',title:latestName(),desc:[spec?.piece,spec?.metal,spec?.construction].filter(Boolean).join(' · ')||'Custom jewelry concept',message:t.message}};
   preview=job;
   job.cue=setTimeout(()=>{
     if(preview!==job)return;
@@ -558,9 +609,17 @@ async function send(){
       if(activeRequest!==handle)return;
       session=opened;updateBalance(opened);if(!allowed)throw Error('demo_limit');
     }
-    const turn=await request('turn',{id:session.id,state:session.state,request:crypto.randomUUID(),message,...(file?{attachment:file}:{})},pass,handle);
+    const photo=file||latestReference()?.file;
+    const state=chatState();
+    if(!photo&&(state.photo||state.history.some(h=>h.sharedJewelryReference)))throw Error('missing_photo');
+    const input=file?{attachment:file}:photo?{reference:photo}:{};
+    const turn=await request('turn',{id:session.id,state:session.state,request:crypto.randomUUID(),message,...input},pass,handle);
     if(activeRequest!==handle)return;
     if(typeof turn.reply!=='string'||turn.model!=='gpt-6.3-astra')throw Error('answer');
+    const returned=JSON.parse(turn.state.payload);
+    if(photo&&(turn.source!=='photo'||returned.photo!==await sourceHash(photo)))throw Error('missing_photo');
+    if(activeRequest!==handle)return;
+    if(file){t.photoHash=returned.photo;if(current())stale=true}
     session.state=turn.state;t.answer=turn.reply;updateBalance(turn);recovery=null;
     if(turn.spec){spec=turn.spec;if(turn.action!=='decline'){reviewed=false;checks.clear()}}
     notify(t.answer);
@@ -598,7 +657,7 @@ function briefText(){
   const line=v=>v.map(x=>'• '+x).join('\n');
   return ['DIAMOND STUDIO · DEMO QUOTE REQUEST',latestName(),reviewed?'Reviewed in this demo · Unsent':'Draft · Unsent',
     ...fields.map(([k,v])=>v+' — '+(spec[k]||'Open')),
-    ...(latestReference()?['Reference picture shared for inspiration. It is omitted from this text file.']:[]),
+    ...(latestReference()?['Reference photo — '+referenceMode()+'. Image omitted from this file.']:[]),
     '\nRequested by the buyer',line(spec.requested)||'See the design details.',
     '\nDesign suggestions for approval',line(spec.proposed)||'None yet.',
     '\nBefore quoting',tasks().map((v,i)=>(checks.has(i)?'[x] ':'[ ] ')+v).join('\n'),
@@ -632,7 +691,8 @@ function renderBrief(){
   lead+='<div class="metrics"><div><small>Buyer’s budget</small><strong>'+html(spec.budget||'Open')+'</strong></div><div><small>Requested timing</small><strong>'+html(spec.timing||'Open')+'</strong></div><div><small>Quote request</small><strong>'+(reviewed?'Reviewed · Unsent':'Draft · Unsent')+'</strong></div></div>';
   lead+='<div class="split"><div class="sheet details">'+(photo?'<button type="button" class="brief-photo" data-action="zoom" aria-label="'+(stale?'Earlier illustration':'AI concept only')+' · Enlarge concept"><img src="'+imageSrc(photo)+'" alt="'+html(photo.desc)+'"><span class="badge">'+(stale?'Earlier illustration':'AI concept only')+'</span><span class="expand">'+icon('expand')+'</span></button>':'')+
     '<section class="pad"><h3>Design details</h3><dl>'+detail+'</dl>'+
-    (latestReference()?'<button type="button" class="ref-summary" data-action="sent-reference" data-value="'+latestReference().number+'"><img src="'+imageSrc({data:latestReference().file})+'" alt=""><span>Buyer’s reference<small>For inspiration only</small></span>'+icon('expand')+'</button>':'')+
+    (latestReference()?'<button type="button" class="ref-summary" data-action="sent-reference" data-value="'+latestReference().number+'"><img src="'+imageSrc({data:latestReference().file})+'" alt=""><span>Buyer’s reference<small>'+html(referenceMode())+'</small></span>'+icon('expand')+'</button>':'')+
+    (referenceFor(photo)?'<div class="brief-compare">'+referenceAction(photo,images.length-1)+'</div>':'')+
     (photo?'<a href="'+imageSrc(photo)+'" download="jewelry-concept.jpg" class="inline">'+icon('save')+' Save concept image</a>':'')+'</section></div>';
   lead+='<div class="stack"><div class="sheet pad"><header class="lead-id"><span>AL</span><div><strong>Avery L.</strong><small>Fictional buyer · avery@example.com</small></div></header>'+
     list('Requested by the buyer',spec.requested)+list('Design suggestions for approval',spec.proposed)+'</div>'+
@@ -696,6 +756,8 @@ document.addEventListener('click',e=>{
     case 'example':compare(true);break;
     case 'showExample':inspect(original,'Oval solitaire',prompt);break;
     case 'compare':compare(false,v?Number(v):images.length-1);break;
+    case 'compare-photo':comparePhoto(v?Number(v):images.length-1);break;
+    case 'inspect-original':case 'inspect-edit':inspectPair(Number(v),k==='inspect-original');break;
     case 'zoom':{
       const pic=v?images[Number(v)]:current();if(pic)inspect(imageSrc(pic),pic.title,pic.desc,true);break;
     }
