@@ -184,10 +184,17 @@ function restoreChat(saved,opened){
     const t=turns[info.turn];
     if(t){
       recovery={...info,turn:t};
-      if(info.submitted){retryPreview(true);return}
-      t.issue='The preview hadn’t started. You can start it here.';
+      if(info.submitted){retryPreview();return}
+      t.issue=startNote;
       refresh();
     }
+  }else if(state.pending&&state.renderId&&turns.at(-1)?.issue==='Preview unavailable. '+notices.absent+' Your written brief is still here.'){
+    // An older screen discarded its retry button after a confirmed missing job.
+    // Recheck the same signed design before offering an explicit start.
+    const turn=turns.at(-1);
+    recovery={turn,request:crypto.randomUUID(),started:Date.now(),submitted:true,
+      reference:!!state.image,picture:previewDetails(turn,state.photoMode)};
+    retryPreview();return;
   }
   checkpoint();notify('Conversation restored. No messages resent.');
 }
@@ -432,6 +439,7 @@ function updateBalance(data){
   if(Number.isInteger(data.turns))allowed=Math.max(0,Math.min(7,data.turns));
   if(Number.isInteger(data.images))remainingImages=Math.max(0,Math.min(4,data.images));
 }
+const startNote='This preview didn’t start. Starting it now uses the demo budget for one image. Your brief is still here.';
 let recovery=null;
 function clearJob(job){
   clearInterval(job.clock);clearTimeout(job.cue);clearTimeout(job.start);job.wake?.();
@@ -504,11 +512,13 @@ async function fetchPreview(job,checkOnly){
         if(status.model!=='gpt-image-2.6-flare')throw Error('answer');
         updateBalance(status);controls();
         if(status.phase==='absent'){
-          if(checkOnly&&job.restored)throw Error('absent');
+          // Checking for an existing preview never starts a generation.
+          if(checkOnly)throw Error('absent');
           command='preview';await pausePoll(job,600);continue;
         }
         command='status';
         if(status.phase==='failed'){
+          if(status.problem==='absent')throw Error('absent');
           job.terminal=true;
           throw Error(Object.hasOwn(notices,status.problem)?status.problem:'image');
         }
@@ -544,8 +554,9 @@ async function fetchPreview(job,checkOnly){
     if(!job.terminal&&['network','unavailable','delivery','busy','rate','not_ready','absent'].includes(err.message)){
       recovery=job;
       if(err.message==='absent')job.submitted=false;
-      t.issue=err.message==='absent'?'This preview hasn’t started yet.':err.message==='rate'||err.message==='busy'?notices[err.message]:
-        'The preview hasn’t come through yet. Check again without using another preview.';
+      job.mayResume=job.submitted&&!job.autoChecked&&['network','delivery','not_ready','unavailable'].includes(err.message);
+      t.issue=err.message==='absent'?startNote:err.message==='rate'||err.message==='busy'?notices[err.message]:
+        'I couldn’t confirm delivery. Check preview looks for the existing image without starting a new one.';
     }else{
       t.issue='Preview unavailable. '+(notices[err.message]||notices.image)+' Your written brief is still here.';
       if(err.message==='thread_limit'||err.message==='demo_limit')remainingImages=0;
@@ -558,19 +569,27 @@ async function fetchPreview(job,checkOnly){
     if(allowed)send();
   }
 }
-function retryPreview(restored=false){
+function resumeDelivery(){
+  if(!document.hidden&&navigator.onLine!==false&&recovery?.submitted&&recovery.mayResume&&!recovery.autoChecked&&!preview&&!working&&session){
+    recovery.autoChecked=true;
+    retryPreview();
+  }
+}
+function retryPreview(){
   if(!recovery||working||preview||!session)return;
   const j=recovery;recovery=null;
   const job={request:j.request,reference:j.reference,turn:j.turn,picture:j.picture,started:j.started,
-    phase:'checking',submitted:j.submitted,restored,controller:newRequests()};
+    phase:j.submitted?'checking':'intro',submitted:j.submitted,autoChecked:!!j.autoChecked,controller:newRequests()};
   delete job.turn.issue;
   preview=job;job.clock=setInterval(stepClock,1000);refresh();
   fetchPreview(job,!!j.submitted);
 }
+function previewDetails(t,photoMode){
+  return {photoHash:chatState().photo||'',photoMode:photoMode||'',metal:spec?.metal||'',title:latestName(),desc:[spec?.piece,spec?.metal,spec?.construction].filter(Boolean).join(' · ')||'Custom jewelry concept',message:t.message};
+}
 function startPreview(t,turn){
   const job={turn:t,started:Date.now(),phase:'intro',controller:newRequests(),submitted:false,
-    request:crypto.randomUUID(),reference:turn.reference,
-    picture:{photoHash:chatState().photo||'',photoMode:turn.photoMode||'',metal:spec?.metal||'',title:latestName(),desc:[spec?.piece,spec?.metal,spec?.construction].filter(Boolean).join(' · ')||'Custom jewelry concept',message:t.message}};
+    request:crypto.randomUUID(),reference:turn.reference,picture:previewDetails(t,turn.photoMode)};
   preview=job;
   job.cue=setTimeout(()=>{
     if(preview!==job)return;
@@ -819,6 +838,6 @@ window.addEventListener('beforeunload',e=>{
 });
 window.addEventListener('pagehide',()=>{stopActivity();pass='';session=null;attached='';turns=[];images=[];spec=null;recovery=null});
 window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()});
-document.addEventListener('visibilitychange',()=>{if(!document.hidden){stepClock();preview?.wake?.()}});
-window.addEventListener('online',()=>preview?.wake?.());
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){stepClock();preview?.wake?.();resumeDelivery()}});
+window.addEventListener('online',()=>{preview?.wake?.();resumeDelivery()});
 thread(false);board();controls();showSaved();
